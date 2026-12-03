@@ -187,6 +187,35 @@ impl<N: Scalar> Aabb<N> {
     }
 
     #[inline]
+    pub fn bounds_direction(&self, p: &glm::TVec2<N>) -> Option<CompassDirection> {
+        if p.x == self.min.x {
+            if p.y == self.min.y {
+                Some(CompassDirection::X_NEG_Y_NEG)
+            } else if p.y == self.max.y {
+                Some(CompassDirection::X_NEG_Y_POS)
+            } else {
+                Some(CompassDirection::X_NEGATIVE)
+            }
+        } else if p.x == self.max.x {
+            if p.y == self.min.y {
+                Some(CompassDirection::X_POS_Y_NEG)
+            } else if p.y == self.max.y {
+                Some(CompassDirection::X_POS_Y_POS)
+            } else {
+                Some(CompassDirection::X_POSITIVE)
+            }
+        } else {
+            if p.y == self.min.y {
+                Some(CompassDirection::Y_NEGATIVE)
+            } else if p.y == self.max.y {
+                Some(CompassDirection::Y_POSITIVE)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[inline]
     pub fn cast<N2>(&self) -> Aabb<N2>
     where
         N2: Scalar + Copy + 'static,

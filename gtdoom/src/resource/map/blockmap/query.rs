@@ -1,10 +1,10 @@
 use crate::geometry::line::{Line, LinearFunction, SlopeInterceptFunction};
-use crate::geometry::{Aabb, Axis2D, CompassDirection, Direction2D};
+use crate::geometry::{Axis2D, CompassDirection, Direction2D};
 use crate::resource::map::blockmap::{BlockIndex, Blockmap, BlockmapDimensions, BlockmapNum};
 
-use ahash::HashSet;
-use std::collections::VecDeque;
+use ahash::HashMap;
 use std::iter::FusedIterator;
+use std::ops::RangeInclusive;
 
 pub trait BlockmapQuery<const BLOCK_SIZE: u32> {
     type Metadata;
@@ -57,49 +57,6 @@ where
     Q::IndexQuery: FusedIterator,
 {}
 
-// This function assumes that `line.a` is INSIDE `bounds`
-fn bounds_crossing<N: BlockmapNum>(bounds: &Aabb<N>, line: &Line<N>) -> (glm::TVec2<N>, CompassDirection) {
-    match line.to_function() {
-        LinearFunction::Horizontal(line_fn) => {
-            if line.b.x > line.a.x {
-                (glm::vec2(bounds.max.x, line_fn.y), CompassDirection::X_POSITIVE)
-            } else {
-                (glm::vec2(bounds.min.x, line_fn.y), CompassDirection::X_NEGATIVE)
-            }
-        },
-        LinearFunction::Vertical(line_fn) => {
-            if line.b.y > line.a.y {
-                (glm::vec2(line_fn.x, bounds.max.y), CompassDirection::Y_POSITIVE)
-            } else {
-                (glm::vec2(line_fn.x, bounds.min.y), CompassDirection::Y_NEGATIVE)
-            }
-        },
-        LinearFunction::Sloped(line_fn) => {
-            let (crossed, dir) = if line.b.x > line.a.x {
-                (glm::vec2(bounds.max.x, line_fn.y(bounds.max.x)), CompassDirection::X_POSITIVE)
-            } else {
-                (glm::vec2(bounds.min.x, line_fn.y(bounds.min.x)), CompassDirection::X_NEGATIVE)
-            };
-
-            if crossed == bounds.max {
-                (crossed, CompassDirection::X_POS_Y_POS)
-            } else if crossed == bounds.min {
-                (crossed, CompassDirection::X_NEG_Y_NEG)
-            } else if crossed.x == bounds.max.x && crossed.y == bounds.min.y {
-                (crossed, CompassDirection::X_POS_Y_NEG)
-            } else if crossed.x == bounds.min.x && crossed.y == bounds.max.y {
-                (crossed, CompassDirection::X_NEG_Y_POS)
-            } else if crossed.y >= bounds.min.y && crossed.y < bounds.max.y {
-                (crossed, dir)
-            } else if line.b.y > line.a.y {
-                (glm::vec2(line_fn.x(bounds.max.y), bounds.max.y), CompassDirection::Y_POSITIVE)
-            } else {
-                (glm::vec2(line_fn.x(bounds.min.y), bounds.min.y), CompassDirection::Y_NEGATIVE)
-            }
-        },
-    }
-}
-
 impl<const BLOCK_SIZE: u32, N: BlockmapNum> BlockmapQuery<BLOCK_SIZE> for Line<N> {
     type Metadata = LineQueryMetadata<N>;
     type IndexQuery = LineQuery<BLOCK_SIZE, N>;
@@ -112,6 +69,7 @@ impl<const BLOCK_SIZE: u32, N: BlockmapNum> BlockmapQuery<BLOCK_SIZE> for Line<N
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineQueryMetadata<N> {
     pub segment: Line<N>,
+    pub edge: (Option<CompassDirection>, Option<CompassDirection>),
 }
 
 pub struct LineQuery<const BLOCK_SIZE: u32, N> {
@@ -297,11 +255,16 @@ impl<const BLOCK_SIZE: u32, N: BlockmapNum> Iterator for LineQuery<BLOCK_SIZE, N
                     true => (self.end, self.last),
                     false => (self.last, self.end),
                 };
+
+                let edge_a = curr_bounds.bounds_direction(&a);
+                let edge_b = curr_bounds.bounds_direction(&b);
+
                 let metadata = LineQueryMetadata {
                     segment: Line {
                         a,
                         b,
-                    }
+                    },
+                    edge: (edge_a, edge_b),
                 };
                 return Some((curr_idx, metadata))
             } else {
@@ -375,17 +338,6 @@ impl<const BLOCK_SIZE: u32, N: BlockmapNum> Iterator for LineQuery<BLOCK_SIZE, N
             }
         };
 
-        let (a, b) = match self.flip_output {
-            true => (next, self.last),
-            false => (self.last, next),
-        };
-        let metadata = LineQueryMetadata {
-            segment: Line {
-                a,
-                b,
-            }
-        };
-
         self.curr_idx = next_idx;
 
         if self.last == next {
@@ -394,6 +346,22 @@ impl<const BLOCK_SIZE: u32, N: BlockmapNum> Iterator for LineQuery<BLOCK_SIZE, N
             // *once* so recursion should be limited
             self.next()
         } else {
+            let (a, b) = match self.flip_output {
+                true => (next, self.last),
+                false => (self.last, next),
+            };
+
+            let edge_a = curr_bounds.bounds_direction(&a);
+            let edge_b = curr_bounds.bounds_direction(&b);
+
+            let metadata = LineQueryMetadata {
+                segment: Line {
+                    a,
+                    b,
+                },
+                edge: (edge_a, edge_b),
+            };
+
             self.last = next;
             Some((curr_idx, metadata))
         }
@@ -416,20 +384,174 @@ pub struct ContourQueryMetadata<N> {
     pub contour: Vec<glm::TVec2<N>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum CQEdge {
+    None,
+    Outgoing(CompassDirection),
+    Incoming(CompassDirection),
+}
+
+impl Default for CQEdge {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl CQEdge {
+    fn from_incoming(dir: Option<CompassDirection>) -> Self {
+        match dir {
+            Some(dir) => Self::Incoming(dir),
+            None => Self::None,
+        }
+    }
+
+    fn from_outgoing(dir: Option<CompassDirection>) -> Self {
+        match dir {
+            Some(dir) => Self::Outgoing(dir),
+            None => Self::None,
+        }
+    }
+}
+
 pub struct ContourQuery<const BLOCK_SIZE: u32, N> {
-    contour: VecDeque<glm::TVec2<N>>,
     dims: BlockmapDimensions<BLOCK_SIZE>,
-    visited_indices: HashSet<BlockIndex>,
+    blocks: HashMap<BlockIndex, Vec<(glm::TVec2<N>, CQEdge)>>,
+    strips: HashMap<u32, RangeInclusive<u32>>,
+    current_strip: Option<(u32, RangeInclusive<u32>)>,
 }
 
 impl<const BLOCK_SIZE: u32, N: BlockmapNum> ContourQuery<BLOCK_SIZE, N> {
     fn init(contour: Vec<glm::TVec2<N>>, dims: BlockmapDimensions<BLOCK_SIZE>) -> Self {
-        let contour = VecDeque::from(contour);
-        //trace!(?contour, "INIT QUERY -------------------------------------------");
+        let mut blocks: HashMap<BlockIndex, Vec<(glm::TVec2<N>, CQEdge)>> = HashMap::default();
+        let mut strips: HashMap<u32, (u32, u32)> = HashMap::default();
+
+        if contour.len() > 2 {
+            let iter = contour.array_windows::<2>()
+                .map(|a| (&a[0], &a[1]))
+                .chain(std::iter::once((contour.last().unwrap(), contour.first().unwrap())));
+            for (a, b) in iter {
+                let query = LineQuery::init(Line::new(*a, *b), dims);
+                for (block_idx, metadata) in query {
+                    let block_contour = blocks.entry(block_idx)
+                        .or_default();
+
+                    let add_a = match block_contour.last_mut() {
+                        Some((prev, prev_dir)) => {
+                            if &metadata.segment.a != prev {
+                                true
+                            } else {
+                                *prev_dir = CQEdge::None;
+                                false
+                            }
+                        },
+                        None => true,
+                    };
+                    let add_b = match block_contour.first_mut() {
+                        Some((next, next_dir)) => {
+                            if &metadata.segment.b != next {
+                                true
+                            } else {
+                                *next_dir = CQEdge::None;
+                                false
+                            }
+                        },
+                        None => true,
+                    };
+
+                    if add_a {
+                        block_contour.push((
+                            metadata.segment.a,
+                            CQEdge::from_incoming(metadata.edge.0),
+                        ));
+                    }
+                    if add_b {
+                        block_contour.push((
+                            metadata.segment.b,
+                            CQEdge::from_outgoing(metadata.edge.1),
+                        ));
+                    }
+
+                    strips.entry(block_idx.y)
+                        .and_modify(|(min, max)| {
+                            *min = (*min).min(block_idx.x);
+                            *max = (*max).max(block_idx.x);
+                        })
+                        .or_insert((block_idx.x, block_idx.x));
+                }
+            }
+        }
+
+        let strips = strips.into_iter()
+            .map(|(k, (min, max))| (k, min..=max))
+            .collect::<HashMap<_, _>>();
+
         Self {
-            contour,
             dims,
-            visited_indices: HashSet::default(),
+            blocks,
+            strips,
+            current_strip: None,
+        }
+    }
+
+    fn find_block_index(&mut self) -> Option<BlockIndex> {
+        loop {
+            if self.current_strip.is_none() {
+                let y = *self.strips.keys().min()?;
+                let strip = self.strips.remove(&y).unwrap();
+                self.current_strip = Some((y, strip));
+            }
+            let (y, strip) = self.current_strip.as_mut().unwrap();
+            let x = match strip.next() {
+                Some(x) => x,
+                None => {
+                    self.current_strip = None;
+                    continue
+                }
+            };
+
+            let block_idx = BlockIndex::new(x, *y);
+            break Some(block_idx)
+        }
+    }
+
+    fn generate_block(&mut self, block_idx: &BlockIndex) -> Vec<glm::TVec2<N>> {
+        let bounds = self.dims.bounds_for_index::<N>(block_idx)
+            .expect("block_idx should be within dims bounds");
+
+        if let Some(block) = self.blocks.remove(block_idx) {
+            let mut prev_edge = block.last().map_or(CQEdge::None, |(_, dir)| *dir);
+            let mut output = Vec::with_capacity(block.len());
+
+            for (p, edge) in block {
+                match (prev_edge, edge) {
+                    (CQEdge::Outgoing(out_dir), CQEdge::Incoming(in_dir)) => {
+                        for dir in out_dir.to_2d_cw().cw_to(in_dir.to_2d_ccw()) {
+                            let corner = match dir {
+                                Direction2D::Right => bounds.max,
+                                Direction2D::Left => bounds.min,
+                                Direction2D::Up => glm::vec2(bounds.min.x, bounds.max.y),
+                                Direction2D::Down => glm::vec2(bounds.max.x, bounds.min.y),
+                            };
+                            output.push(corner);
+                        }
+                    },
+                    _ => {},
+                }
+                prev_edge = edge;
+
+                output.push(p);
+            }
+
+            output
+        } else {
+            // assume inner block that needs all corners
+            vec![
+                bounds.min,
+                glm::vec2(bounds.min.x, bounds.max.y),
+                bounds.max,
+                glm::vec2(bounds.max.x, bounds.min.y),
+            ]
         }
     }
 }
@@ -438,171 +560,15 @@ impl<const BLOCK_SIZE: u32, N: BlockmapNum> Iterator for ContourQuery<BLOCK_SIZE
     type Item = (BlockIndex, ContourQueryMetadata<N>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.contour.is_empty() {
-            return None
-        }
-
-        //trace!(contour = ?self.contour, "  ITER_-START");
-
-        let mut found: Option<(usize, BlockIndex, &glm::TVec2<N>)> = None;
-        for (i, p) in self.contour.iter().enumerate() {
-            let iter = self.dims.get_indices_inclusive(p);
-            debug_assert!(
-                iter.len() > 0,
-                "invalid contour; point ({p:?}) out of bounds {:?}",
-                self.dims.bounds(),
-            );
-            for idx in iter {
-                if !self.visited_indices.contains(&idx) {
-                    let replace = if let Some((_, block_idx, fp)) = found {
-                        if idx.x > block_idx.x || (idx.x == block_idx.x && idx.y > block_idx.y) {
-                            p.x > fp.x || (p.x == fp.x && p.y > fp.y)
-                        } else {
-                            false
-                        }
-                    } else {
-                        true
-                    };
-                    if replace {
-                        found = Some((i, idx, p));
-                    }
-                }
+        loop {
+            let block_idx = self.find_block_index()?;
+            let output = self.generate_block(&block_idx);
+            if output.len() > 2 {
+                let metadata = ContourQueryMetadata {
+                    contour: output,
+                };
+                return Some((block_idx, metadata))
             }
-        }
-        let (i, block_idx, _) = found?;
-
-        self.contour.rotate_left(i);
-        let mut output = vec![self.contour.pop_front().unwrap()];
-
-        //trace!(?block_idx, first = ?output.first().unwrap(), "  FOUND-FIRST");
-
-        let bounds = self.dims.bounds_for_index(&block_idx).unwrap();
-        let scan_count = self.contour.len();
-        let mut shift_count = 0;
-        let mut last_crossed_dir: Option<Direction2D> = None;
-        let mut new_edge = vec![];
-
-        fn finalize_edge<N: BlockmapNum>(
-            last_crossed_dir: Direction2D,
-            line: Line<N>,
-            bounds: &Aabb<N>,
-            new_edge: &mut Vec<glm::TVec2<N>>,
-            output: &mut Vec<glm::TVec2<N>>,
-            contour: &mut VecDeque<glm::TVec2<N>>,
-        ) {
-            let (crossed, crossed_dir) = bounds_crossing(bounds, &line);
-
-            //trace!(?last_crossed_dir, ?crossed_dir, "    CRSS-BACK");
-
-            if Some(&crossed) != new_edge.last() {
-                for dir in last_crossed_dir.cw_to(crossed_dir.to_2d_ccw()) {
-                    let corner = match dir {
-                        Direction2D::Right => bounds.max,
-                        Direction2D::Left => bounds.min,
-                        Direction2D::Up => glm::vec2(bounds.min.x, bounds.max.y),
-                        Direction2D::Down => glm::vec2(bounds.max.x, bounds.min.y),
-                    };
-                    //trace!(point = ?corner, ?dir, "    EDGE-ADD_");
-                    if Some(&corner) != new_edge.last() {
-                        //trace!(point = ?corner, ?dir, "    EDGE-ADD_");
-                        new_edge.push(corner);
-                    }
-                }
-            }
-            if Some(&crossed) != new_edge.last() {
-                //trace!(point = ?crossed, "    EDGE-ADD_");
-                new_edge.push(crossed);
-            }
-
-            //trace!(edge = ?new_edge, "    EDGE-FNLZ");
-            let new_edge_size = new_edge.len();
-
-            output.reserve(new_edge_size);
-            for p in new_edge.iter() {
-                if Some(p) != output.last() {
-                    output.push(*p);
-                }
-            }
-
-            for p in new_edge.drain(..).rev() {
-                if Some(&p) != contour.back() {
-                    contour.push_back(p);
-                }
-            }
-        }
-
-        for _ in 0..scan_count {
-            let next = self.contour.get(shift_count).unwrap();
-            //trace!(?next, contour = ?self.contour, ?shift_count, "      ");
-            if bounds.contains_inclusive(next) {
-                self.contour.rotate_left(shift_count);
-                shift_count = 0;
-
-                let point = self.contour.pop_front().unwrap();
-
-                if let Some(dir) = last_crossed_dir {
-                    let prev = self.contour.back().unwrap();
-                    finalize_edge(
-                        dir,
-                        Line::new(point, *prev),
-                        &bounds,
-                        &mut new_edge,
-                        &mut output,
-                        &mut self.contour,
-                    );
-                    last_crossed_dir = None;
-                }
-
-                //trace!(?point, "    OUT_-ADD_");
-                if Some(&point) != output.last() {
-                    output.push(point);
-                }
-            } else if shift_count == 0 {
-                let (crossed, dir) = bounds_crossing(&bounds, &Line::new(
-                    *output.last().unwrap(),
-                    *self.contour.front().unwrap(),
-                ));
-
-                //trace!(?dir, point = ?crossed, "    CRSS-OUT_");
-
-                new_edge.push(crossed);
-
-                shift_count += 1;
-                last_crossed_dir = Some(dir.to_2d_cw());
-            } else {
-                shift_count += 1;
-            }
-        }
-
-        self.contour.rotate_left(shift_count);
-
-        if let Some(last_crossed_dir) = last_crossed_dir && let Some(last) = self.contour.back() {
-            //trace!(contour = ?self.contour, "      ");
-            finalize_edge(
-                last_crossed_dir,
-                Line::new(*output.first().unwrap(), *last),
-                &bounds,
-                &mut new_edge,
-                &mut output,
-                &mut self.contour,
-            );
-        }
-
-        self.visited_indices.insert(block_idx);
-
-        if output.first() == output.last() {
-            output.pop();
-        }
-
-        if output.len() <= 2 {
-            //trace!("  END__-SKIP_");
-            self.next()
-        } else {
-            //trace!(?output, "  END__-OUT__");
-            let metadata = ContourQueryMetadata {
-                contour: output,
-            };
-            Some((block_idx, metadata))
         }
     }
 }
@@ -616,7 +582,7 @@ mod tests {
     use glm::Scalar;
     use rstest::{fixture, rstest};
     use std::cmp::Ordering;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use test_log::test as test_log;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -659,26 +625,30 @@ mod tests {
     #[case::horiz_above_2(Line::from_raw(12.0, 40.0, 40.0, 40.0), [])]
     #[case::horiz_above_3(Line::from_raw(-40.0, 40.0, 20.0, 40.0), [])]
     #[case::horiz_inside_1(Line::from_raw(-30.0, 24.0, -18.0, 24.0), [
-        (BlockIndex::new(0, 3), Line::from_raw(-30.0, 24.0, -18.0, 24.0)),
+        (BlockIndex::new(0, 3), Line::from_raw(-30.0, 24.0, -18.0, 24.0), None, None),
     ])]
     #[case::horiz_inside_2(Line::from_raw(12.0, 24.0, -8.0, 24.0), [
-        (BlockIndex::new(2, 3), Line::from_raw(12.0, 24.0, 0.0, 24.0)),
-        (BlockIndex::new(1, 3), Line::from_raw(0.0, 24.0, -8.0, 24.0)),
+        (BlockIndex::new(2, 3), Line::from_raw(12.0, 24.0, 0.0, 24.0), None, Some(CompassDirection::X_NEGATIVE)),
+        (BlockIndex::new(1, 3), Line::from_raw(0.0, 24.0, -8.0, 24.0), Some(CompassDirection::X_POSITIVE), None),
     ])]
     #[case::horiz_inside_3(Line::from_raw(-10.0, -24.0, 30.0, -24.0), [
-        (BlockIndex::new(1, 0), Line::from_raw(-10.0, -24.0, 0.0, -24.0)),
-        (BlockIndex::new(2, 0), Line::from_raw(0.0, -24.0, 16.0, -24.0)),
-        (BlockIndex::new(3, 0), Line::from_raw(16.0, -24.0, 30.0, -24.0)),
+        (BlockIndex::new(1, 0), Line::from_raw(-10.0, -24.0, 0.0, -24.0), None, Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(2, 0), Line::from_raw(0.0, -24.0, 16.0, -24.0), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 0), Line::from_raw(16.0, -24.0, 30.0, -24.0), Some(CompassDirection::X_NEGATIVE), None),
+    ])]
+    #[case::horiz_inside_aligned(Line::from_raw(-10.0, 16.0, 16.0, 16.0), [
+        (BlockIndex::new(1, 3), Line::from_raw(-10.0, 16.0, 0.0, 16.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(2, 3), Line::from_raw(0.0, 16.0, 16.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
     ])]
     #[case::horiz_partial_before_1(Line::from_raw(-25.0, -24.0, -35.0, -24.0), [
-        (BlockIndex::new(0, 0), Line::from_raw(-25.0, -24.0, -32.0, -24.0)),
+        (BlockIndex::new(0, 0), Line::from_raw(-25.0, -24.0, -32.0, -24.0), None, Some(CompassDirection::X_NEGATIVE)),
     ])]
     #[case::horiz_partial_before_2(Line::from_raw(-40.0, 0.0, 0.0, 0.0), [
-        (BlockIndex::new(0, 2), Line::from_raw(-32.0, 0.0, -16.0, 0.0)),
-        (BlockIndex::new(1, 2), Line::from_raw(-16.0, 0.0, 0.0, 0.0)),
+        (BlockIndex::new(0, 2), Line::from_raw(-32.0, 0.0, -16.0, 0.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(1, 2), Line::from_raw(-16.0, 0.0, 0.0, 0.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
     ])]
     #[case::horiz_partial_after(Line::from_raw(20.0, 12.0, 40.0, 12.0), [
-        (BlockIndex::new(3, 2), Line::from_raw(20.0, 12.0, 32.0, 12.0)),
+        (BlockIndex::new(3, 2), Line::from_raw(20.0, 12.0, 32.0, 12.0), None, Some(CompassDirection::X_POSITIVE)),
     ])]
 
     #[case::vert_left_1(Line::from_raw(-40.0, -40.0, -40.0, 40.0), [])]
@@ -688,59 +658,63 @@ mod tests {
     #[case::vert_right_2(Line::from_raw(40.0, -24.0, 40.0, 40.0), [])]
     #[case::vert_right_3(Line::from_raw(40.0, -40.0, 40.0, 24.0), [])]
     #[case::vert_inside_1(Line::from_raw(2.0, 30.0, 2.0, 18.0), [
-        (BlockIndex::new(2, 3), Line::from_raw(2.0, 30.0, 2.0, 18.0)),
+        (BlockIndex::new(2, 3), Line::from_raw(2.0, 30.0, 2.0, 18.0), None, None),
     ])]
     #[case::vert_inside_2(Line::from_raw(2.0, -14.0, 2.0, 3.0), [
-        (BlockIndex::new(2, 1), Line::from_raw(2.0, -14.0, 2.0, 0.0)),
-        (BlockIndex::new(2, 2), Line::from_raw(2.0, 0.0, 2.0, 3.0)),
+        (BlockIndex::new(2, 1), Line::from_raw(2.0, -14.0, 2.0, 0.0), None, Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(2, 2), Line::from_raw(2.0, 0.0, 2.0, 3.0), Some(CompassDirection::Y_NEGATIVE), None),
     ])]
     #[case::vert_inside_3(Line::from_raw(-2.0, 20.0, -2.0, -10.0), [
-        (BlockIndex::new(1, 3), Line::from_raw(-2.0, 20.0, -2.0, 16.0)),
-        (BlockIndex::new(1, 2), Line::from_raw(-2.0, 16.0, -2.0, 0.0)),
-        (BlockIndex::new(1, 1), Line::from_raw(-2.0, 0.0, -2.0, -10.0)),
+        (BlockIndex::new(1, 3), Line::from_raw(-2.0, 20.0, -2.0, 16.0), None, Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(1, 2), Line::from_raw(-2.0, 16.0, -2.0, 0.0), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(1, 1), Line::from_raw(-2.0, 0.0, -2.0, -10.0), Some(CompassDirection::Y_POSITIVE), None),
+    ])]
+    #[case::vert_inside_aligned(Line::from_raw(0.0, 0.0, 0.0, 20.0), [
+        (BlockIndex::new(2, 2), Line::from_raw(0.0, 0.0, 0.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEG_Y_POS)),
+        (BlockIndex::new(2, 3), Line::from_raw(0.0, 16.0, 0.0, 20.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEGATIVE)),
     ])]
     #[case::vert_partial_before_1(Line::from_raw(-2.0, -40.0, -2.0, -24.0), [
-        (BlockIndex::new(1, 0), Line::from_raw(-2.0, -32.0, -2.0, -24.0)),
+        (BlockIndex::new(1, 0), Line::from_raw(-2.0, -32.0, -2.0, -24.0), Some(CompassDirection::Y_NEGATIVE), None),
     ])]
     #[case::vert_partial_before_2(Line::from_raw(24.0, -40.0, 24.0, 0.0), [
-        (BlockIndex::new(3, 0), Line::from_raw(24.0, -32.0, 24.0, -16.0)),
-        (BlockIndex::new(3, 1), Line::from_raw(24.0, -16.0, 24.0, 0.0)),
+        (BlockIndex::new(3, 0), Line::from_raw(24.0, -32.0, 24.0, -16.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(3, 1), Line::from_raw(24.0, -16.0, 24.0, 0.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
     ])]
     #[case::vert_partial_after(Line::from_raw(24.0, 40.0, 24.0, 24.0), [
-        (BlockIndex::new(3, 3), Line::from_raw(24.0, 32.0, 24.0, 24.0)),
+        (BlockIndex::new(3, 3), Line::from_raw(24.0, 32.0, 24.0, 24.0), Some(CompassDirection::Y_POSITIVE), None),
     ])]
 
     #[case::slope_inside_1(Line::from_raw(20.0, 30.0, 25.0, 18.0), [
-        (BlockIndex::new(3, 3), Line::from_raw(20.0, 30.0, 25.0, 18.0)),
+        (BlockIndex::new(3, 3), Line::from_raw(20.0, 30.0, 25.0, 18.0), None, None),
     ])]
     #[case::slope_inside_2(Line::from_raw(-4.0, 17.0, 24.0, 10.0), [
-        (BlockIndex::new(1, 3), Line::from_raw(-4.0, 17.0, 0.0, 16.0)),
-        (BlockIndex::new(2, 2), Line::from_raw(0.0, 16.0, 16.0, 12.0)),
-        (BlockIndex::new(3, 2), Line::from_raw(16.0, 12.0, 24.0, 10.0)),
+        (BlockIndex::new(1, 3), Line::from_raw(-4.0, 17.0, 0.0, 16.0), None, Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(2, 2), Line::from_raw(0.0, 16.0, 16.0, 12.0), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 2), Line::from_raw(16.0, 12.0, 24.0, 10.0), Some(CompassDirection::X_NEGATIVE), None),
     ])]
     #[case::slope_outward_nw(Line::from_raw(0.0, 0.0, -2.0, 64.0), [
-        (BlockIndex::new(1, 2), Line::from_raw(0.0, 0.0, -0.5, 16.0)),
-        (BlockIndex::new(1, 3), Line::from_raw(-0.5, 16.0, -1.0, 32.0)),
+        (BlockIndex::new(1, 2), Line::from_raw(0.0, 0.0, -0.5, 16.0), Some(CompassDirection::X_POS_Y_NEG), Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(1, 3), Line::from_raw(-0.5, 16.0, -1.0, 32.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
     ])]
     #[case::slope_outward_ne(Line::from_raw(0.0, 0.0, 50.0, 50.0), [
-        (BlockIndex::new(2, 2), Line::from_raw(0.0, 0.0, 16.0, 16.0)),
-        (BlockIndex::new(3, 3), Line::from_raw(16.0, 16.0, 32.0, 32.0)),
+        (BlockIndex::new(2, 2), Line::from_raw(0.0, 0.0, 16.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
+        (BlockIndex::new(3, 3), Line::from_raw(16.0, 16.0, 32.0, 32.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
     ])]
     #[case::slope_outward_se(Line::from_raw(0.0, 0.0, 40.0, -50.0), [
-        (BlockIndex::new(2, 1), Line::from_raw(0.0, 0.0, 12.8, -16.0)),
-        (BlockIndex::new(2, 0), Line::from_raw(12.8, -16.0, 16.0, -20.0)),
-        (BlockIndex::new(3, 0), Line::from_raw(16.0, -20.0, 25.6, -32.0)),
+        (BlockIndex::new(2, 1), Line::from_raw(0.0, 0.0, 12.8, -16.0), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(2, 0), Line::from_raw(12.8, -16.0, 16.0, -20.0), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 0), Line::from_raw(16.0, -20.0, 25.6, -32.0), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::Y_NEGATIVE)),
     ])]
     #[case::slope_outward_sw(Line::from_raw(0.0, 0.0, -40.0, -20.0), [
-        (BlockIndex::new(1, 1), Line::from_raw(0.0, 0.0, -16.0, -8.0)),
-        (BlockIndex::new(0, 1), Line::from_raw(-16.0, -8.0, -32.0, -16.0)),
+        (BlockIndex::new(1, 1), Line::from_raw(0.0, 0.0, -16.0, -8.0), Some(CompassDirection::X_POS_Y_POS), Some(CompassDirection::X_NEGATIVE)),
+        (BlockIndex::new(0, 1), Line::from_raw(-16.0, -8.0, -32.0, -16.0), Some(CompassDirection::X_POSITIVE), Some(CompassDirection::X_NEG_Y_NEG)),
     ])]
     // TODO: more tests
     #[test_attr(test_log)]
     fn test_line_query<N: BlockmapNum>(
         blockmap: Blockmap<16, SortedBlockIndex>,
         #[case] line: Line<N>,
-        #[case] expected: impl IntoIterator<Item=(BlockIndex, Line<N>)>,
+        #[case] expected: impl IntoIterator<Item=(BlockIndex, Line<N>, Option<CompassDirection>, Option<CompassDirection>)>,
     ) {
         let query = blockmap.query(line);
 
@@ -751,9 +725,10 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
 
         let expected = expected.into_iter()
-            .map(|(idx, segment)| {
+            .map(|(idx, segment, crossed_a, crossed_b)| {
                 let metadata = LineQueryMetadata {
                     segment,
+                    edge: (crossed_a, crossed_b),
                 };
                 (SortedBlockIndex(idx), metadata)
             })
