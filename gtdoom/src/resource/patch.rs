@@ -1,9 +1,9 @@
 use ahash::{HashMap, HashMapExt};
 use async_trait::async_trait;
 use gtether::render::image::VKImageViewSource;
-use gtether::render::Renderer;
+use gtether::render::{Renderer, RendererId};
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use image::{DynamicImage, ImageReader, Rgba, RgbaImage};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::io;
@@ -142,20 +142,21 @@ impl ResourceDefaultLoader for Patch {
     type Loader = PatchLoader;
 
     fn default_loader() -> Self::Loader {
-        PatchLoader(())
+        PatchLoader
     }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PatchLoader(());
+pub struct PatchLoader;
 
 #[async_trait]
 impl ResourceLoader for PatchLoader {
     type Output = Patch;
+    type Key = ();
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Patch>, ResourceLoadError> {
         let mut raw = Vec::new();
@@ -181,6 +182,11 @@ impl ResourceLoader for PatchLoader {
 
             Ok(Box::new(patch.to_patch(palette)))
         }
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }
 
@@ -209,10 +215,11 @@ impl PatchViewLoader {
 #[async_trait]
 impl ResourceLoader for PatchViewLoader {
     type Output = dyn VKImageViewSource;
+    type Key = RendererId;
 
     async fn load(
         &self,
-        data: ResourceReadData,
+        data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<dyn VKImageViewSource>, ResourceLoadError> {
         let patch = Patch::default_loader().load(
@@ -226,6 +233,10 @@ impl ResourceLoader for PatchViewLoader {
         ).await?;
 
         Ok(Box::new(PatchView(image_view)))
+    }
+
+    fn key(&self) -> Self::Key {
+        self.renderer.id()
     }
 }
 
@@ -259,22 +270,28 @@ impl ResourceDefaultLoader for PNames {
     type Loader = PNamesLoader;
 
     fn default_loader() -> Self::Loader {
-        PNamesLoader(())
+        PNamesLoader
     }
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct PNamesLoader(());
+#[derive(Default, Debug, Clone, Copy)]
+pub struct PNamesLoader;
 
 #[async_trait]
 impl ResourceLoader for PNamesLoader {
     type Output = PNames;
+    type Key = ();
 
     async fn load(
         &self,
-        data: ResourceReadData,
+        data: ResourceLoadDataSet,
         _ctx: &ResourceLoadContext,
     ) -> Result<Box<PNames>, ResourceLoadError> {
         Ok(Box::new(PNames::read(data).await?))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }

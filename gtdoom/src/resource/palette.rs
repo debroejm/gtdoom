@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use smol::io::AsyncReadExt;
 use std::ops::Deref;
 
@@ -40,20 +40,21 @@ impl ResourceDefaultLoader for Palettes {
     type Loader = PaletteLoader;
 
     fn default_loader() -> Self::Loader {
-        PaletteLoader(())
+        PaletteLoader
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct PaletteLoader(());
+#[derive(Default, Debug, Clone, Copy)]
+pub struct PaletteLoader;
 
 #[async_trait]
 impl ResourceLoader for PaletteLoader {
     type Output = Palettes;
+    type Key = ();
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         _ctx: &ResourceLoadContext,
     ) -> Result<Box<Palettes>, ResourceLoadError> {
         let mut palette_buffer = [0; 256 * 3];
@@ -72,5 +73,10 @@ impl ResourceLoader for PaletteLoader {
         };
 
         Ok(Box::new(Palettes(palettes)))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }

@@ -9,7 +9,7 @@ pub mod vertex;
 use async_trait::async_trait;
 use educe::Educe;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{Resource, ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{Resource, ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType};
 use std::fmt;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
@@ -109,17 +109,21 @@ pub struct MapLoader;
 #[async_trait]
 impl ResourceLoader for MapLoader {
     type Output = Map;
+    type Key = ();
 
     async fn load(
         &self,
-        _data: ResourceReadData,
+        _data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Map>, ResourceLoadError> {
+        let id = ctx.key().id();
+        let root = PathBuf::from(id.as_str());
+
         let endmap_fut = ctx.get::<MarkerLump>(
-            PathBuf::from(ctx.id().as_str()).join("ENDMAP")
+            root.join("ENDMAP")
         );
         let behavior_fut = ctx.get::<MarkerLump>(
-            PathBuf::from(ctx.id().as_str()).join("BEHAVIOR")
+            root.join("BEHAVIOR")
         );
         let (m_type, m_format) = match endmap_fut.await {
             // TODO: parse map_type from UDMF namespace
@@ -134,23 +138,23 @@ impl ResourceLoader for MapLoader {
         match m_format {
             MapFormat::Doom | MapFormat::Hexen => {
                 let sectors_fut = ctx.get_with_loader(
-                    PathBuf::from(ctx.id().as_str()).join("SECTORS"),
+                    root.join("SECTORS"),
                     Sectors::lump_loader(m_type),
                 );
                 let vertices_fut = ctx.get_with_loader(
-                    PathBuf::from(ctx.id().as_str()).join("VERTEXES"),
+                    root.join("VERTEXES"),
                     Vertices::lump_loader(),
                 );
                 let sidedefs_fut = ctx.get_with_loader(
-                    PathBuf::from(ctx.id().as_str()).join("SIDEDEFS"),
+                    root.join("SIDEDEFS"),
                     Sidedefs::lump_loader(m_type),
                 );
                 let linedefs_fut = ctx.get_with_loader(
-                    PathBuf::from(ctx.id().as_str()).join("LINEDEFS"),
+                    root.join("LINEDEFS"),
                     Linedefs::lump_loader(m_type, m_format),
                 );
                 let gl_nodes_fut = ctx.get_with_loader(
-                    PathBuf::from(ctx.id().as_str()).join("SSECTORS"),
+                    root.join("SSECTORS"),
                     GlNodes::lump_loader(m_type, m_format),
                 ).or_loader_default();
 
@@ -166,5 +170,15 @@ impl ResourceLoader for MapLoader {
             },
             MapFormat::UDMF => Err(ResourceLoadError::from("UDMF map format not yet supported")),
         }
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
+    }
+
+    #[inline(always)]
+    fn source_type(&self) -> ResourceLoaderSourceType {
+        ResourceLoaderSourceType::Virtual
     }
 }

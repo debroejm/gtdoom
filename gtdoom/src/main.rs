@@ -45,16 +45,16 @@ fn main() {
         let lump_files_source = ResourceSourceFiles::<LumpFile>::default();
         let handle = lump_files_source.handle();
         let manager = ResourceManager::builder()
-            .source(ConstantResourceSource::builder()
+            .source("builtin", ConstantResourceSource::builder()
                 .resource("console_font", include_bytes!("../assets/RobotoMono/RobotoMono-VariableFont_wght.ttf"))
                 .build())
-            .source(lump_files_source)
+            .source("lump-sources", lump_files_source)
             .worker_config(ResourceManagerWorkerPriorityConfig {
                 immediate: WorkerPriority::Primary,
                 delayed: WorkerPriority::Secondary,
                 update: WorkerPriority::ResourceUpdates,
             }, &workers)
-            .build();
+            .build().unwrap();
         (manager, handle)
     };
     

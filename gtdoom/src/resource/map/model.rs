@@ -12,28 +12,29 @@ use i_triangle::float::triangulation::Triangulation;
 use i_triangle::float::triangulator::Triangulator;
 use i_triangle::i_overlay::core::solver::Solver;
 use i_triangle::int::validation::Validation;
+use parking_lot::RwLock;
 use smol::future::FutureExt;
 use std::fmt::{Debug, Formatter};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock};
-use parking_lot::RwLock;
+use std::sync::Arc;
 use tracing::trace;
+use vulkano::Validated;
 use vulkano::buffer::{AllocateBufferError, Buffer, BufferContents, BufferCreateInfo, BufferUsage, IndexBuffer, Subbuffer};
 use vulkano::command_buffer::{AutoCommandBufferBuilder, PrimaryAutoCommandBuffer};
 use vulkano::image::sampler::{Filter, Sampler, SamplerAddressMode, SamplerCreateInfo};
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter};
+use vulkano::pipeline::graphics::GraphicsPipelineCreateInfo;
 use vulkano::pipeline::graphics::color_blend::{ColorBlendAttachmentState, ColorBlendState};
 use vulkano::pipeline::graphics::depth_stencil::{DepthState, DepthStencilState};
 use vulkano::pipeline::graphics::input_assembly::InputAssemblyState;
 use vulkano::pipeline::graphics::multisample::MultisampleState;
 use vulkano::pipeline::graphics::rasterization::{CullMode, RasterizationState};
 use vulkano::pipeline::graphics::vertex_input::{Vertex as VkVertex, VertexDefinition};
-use vulkano::pipeline::graphics::GraphicsPipelineCreateInfo;
 use vulkano::pipeline::layout::PipelineDescriptorSetLayoutCreateInfo;
 use vulkano::pipeline::{Pipeline, PipelineBindPoint, PipelineLayout, PipelineShaderStageCreateInfo};
 use vulkano::render_pass::Subpass;
-use vulkano::Validated;
+
 use crate::client::DebugConfig;
 use crate::geometry::line::Line;
 use crate::render::camera::{Camera, VP};
@@ -212,7 +213,7 @@ impl IntoIterator for MapVertexIndices {
 }
 
 enum TextureLoadMapStatus {
-    Loading(Pin<Box<dyn Future<Output=ResourceLoadResult<Texture>>>>),
+    Loading(Pin<Box<dyn Future<Output=ResourceLoadResult<Texture>> + Send>>),
     Loaded(ResourceLoadResult<Texture>),
 }
 
@@ -313,7 +314,7 @@ impl Debug for MapTextures {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut map = f.debug_map();
         for (idx, tex) in self.textures.iter().enumerate() {
-            map.entry(&idx, tex.id());
+            map.entry(&idx, &tex.key().id());
         }
         map.finish()
     }

@@ -2,26 +2,35 @@ use ahash::{HashMap, HashMapExt};
 use async_trait::async_trait;
 use async_zip::base::read::seek::ZipFileReader;
 use async_zip::error::ZipError;
-use base64::prelude::BASE64_STANDARD;
 use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use educe::Educe;
 use gtether::console::command::{Command, CommandError, ParamCountCheck};
-use gtether::resource::id::ResourceId;
+use gtether::resource::id::{ResourceId, ResourceIdSelectSlice};
 use gtether::resource::manager::ResourceLoadContext;
 use gtether::resource::source::fs::{ResourceSourceFile, ResourceSourceFilesHandle};
-use gtether::resource::source::{ResourceData, ResourceDataResult, ResourceDataSource, ResourceSource, ResourceUpdate};
-use gtether::resource::watcher::{ResourceHashProvider, ResourceWatcher};
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::source::{ResourceMetadata, ResourceMetadataResult, ResourceSource, ResourceUpdate};
+use gtether::resource::watcher::ResourceWatcher;
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType};
+use ouroboros::self_referencing;
+use parking_lot::RwLock;
+use pin_project::pin_project;
+use quick_cache::Weighter;
+use quick_cache::sync::{Cache, EntryAction, EntryResult};
 use regex::RegexBuilder;
 use sha2::{Digest, Sha256};
 use smol::future;
-use smol::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, BufReader};
+use smol::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, BufReader, Cursor};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{Debug, Display, Formatter};
-use std::io::{Error as IoError, ErrorKind as IoErrorKind, SeekFrom};
+use std::io::{Error as IoError, ErrorKind as IoErrorKind, IoSliceMut, SeekFrom};
+use std::iter::FusedIterator;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::SystemTime;
 use strum::VariantArray;
 use tracing::{debug, error, info, trace, warn};
 
@@ -180,21 +189,37 @@ fn lump_data_fmt<T>(_: &T, f: &mut Formatter<'_>) -> std::fmt::Result {
 pub struct Lump {
     l_type: LumpType,
     #[educe(Debug(method(lump_data_fmt)))]
-    data: Box<dyn AsyncRead + Send + Unpin + 'static>,
+    data: Vec<u8>,
     hash: String,
 }
 
 impl Lump {
     #[inline]
-    pub fn new(
+    pub async fn read(
         l_type: LumpType,
-        data: impl AsyncRead + Send + Unpin + 'static,
-        hash: String,
-    ) -> Self {
-        Self {
+        mut reader: impl AsyncRead + Send + Unpin,
+    ) -> Result<Self, std::io::Error> {
+        let mut data = vec![];
+        reader.read_to_end(&mut data).await?;
+        let hash = BASE64_STANDARD.encode(Sha256::digest(&data));
+
+        Ok(Self {
             l_type,
-            data: Box::new(data),
+            data,
             hash,
+        })
+    }
+
+    #[inline]
+    pub fn check_hash(self, expected_hash: impl AsRef<str>) -> Result<Self, LumpLoadError> {
+        let expected_hash = expected_hash.as_ref();
+        if &self.hash != expected_hash {
+            Err(LumpLoadError::MismatchedHash {
+                actual: self.hash,
+                expected: expected_hash.to_owned(),
+            })
+        } else {
+            Ok(self)
         }
     }
 
@@ -204,7 +229,7 @@ impl Lump {
     }
 
     #[inline]
-    pub fn data(&self) -> &Box<dyn AsyncRead + Send + Unpin + 'static> {
+    pub fn data(&self) -> &Vec<u8> {
         &self.data
     }
 
@@ -214,9 +239,75 @@ impl Lump {
     }
 }
 
-impl From<Lump> for ResourceData {
-    fn from(value: Lump) -> Self {
-        Self::new(value.data, value.hash)
+#[self_referencing]
+struct LumpDataHandle {
+    lump: Arc<Lump>,
+    #[borrows(lump)]
+    #[covariant]
+    cursor: Pin<Box<Cursor<&'this [u8]>>>,
+}
+
+impl AsyncRead for LumpDataHandle {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.with_cursor_mut(|cursor| {
+            cursor.as_mut().poll_read(cx, buf)
+        })
+    }
+}
+
+impl From<Arc<Lump>> for LumpDataHandle {
+    #[inline]
+    fn from(lump: Arc<Lump>) -> Self {
+        LumpDataHandleBuilder {
+            lump,
+            cursor_builder: |lump| Box::pin(Cursor::new(&lump.data)),
+        }.build()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LumpWeighter;
+
+impl Weighter<ResourceId, Arc<Lump>> for LumpWeighter {
+    #[inline(always)]
+    fn weight(&self, _key: &ResourceId, val: &Arc<Lump>) -> u64 {
+        val.data.len() as u64
+    }
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum LumpLoadError {
+    #[error("failed to read WAD file: {0}")]
+    ReadError(#[from] std::io::Error),
+    #[error("lump not found: {0}")]
+    NotFound(ResourceId),
+    #[error("actual hash ({actual}) does not match expected ({expected})")]
+    MismatchedHash {
+        actual: String,
+        expected: String,
+    },
+    #[error(transparent)]
+    Other(Box<dyn Error + Send + Sync>),
+}
+
+impl From<ZipError> for LumpLoadError {
+    #[inline]
+    fn from(value: ZipError) -> Self {
+        Self::Other(Box::new(value))
+    }
+}
+
+impl From<LumpLoadError> for ResourceLoadError {
+    #[inline]
+    fn from(value: LumpLoadError) -> Self {
+        match value {
+            LumpLoadError::NotFound(id) => Self::NotFound(id),
+            value => Self::from_error(value),
+        }
     }
 }
 
@@ -226,8 +317,6 @@ pub enum LumpFileError {
     ReadError(#[from] std::io::Error),
     #[error("unknown file type: {0}")]
     UnknownFileType(String),
-    #[error("lump not found: {0}")]
-    NotFound(ResourceId),
     #[error("start marker ({start}) does not match end marker ({end})")]
     MismatchedMarker {
         start: LumpType,
@@ -252,12 +341,9 @@ impl From<regex::Error> for LumpFileError {
 }
 
 impl From<LumpFileError> for ResourceLoadError {
-    #[inline]
+    #[inline(always)]
     fn from(value: LumpFileError) -> Self {
-        match value {
-            LumpFileError::NotFound(id) => Self::NotFound(id),
-            value => Self::from_error(value),
-        }
+        Self::from_error(value)
     }
 }
 
@@ -309,6 +395,28 @@ impl LumpDirectoryEntry {
     }
 }
 
+#[pin_project(project = WadEntryFileReaderProj)]
+enum WadEntryFileReader<'entry, 'file> {
+    Standard(#[pin] smol::io::Take<&'file mut smol::fs::File>),
+    StaticPrefix(#[pin] smol::io::Chain<Cursor<&'entry Vec<u8>>, smol::io::Take<&'file mut smol::fs::File>>)
+}
+
+impl<'entry, 'file> AsyncRead for WadEntryFileReader<'entry, 'file> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<std::io::Result<usize>> {
+        match self.project() {
+            WadEntryFileReaderProj::Standard(reader) => reader.poll_read(cx, buf),
+            WadEntryFileReaderProj::StaticPrefix(reader) => reader.poll_read(cx, buf),
+        }
+    }
+
+    fn poll_read_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &mut [IoSliceMut<'_>]) -> Poll<std::io::Result<usize>> {
+        match self.project() {
+            WadEntryFileReaderProj::Standard(reader) => reader.poll_read_vectored(cx, bufs),
+            WadEntryFileReaderProj::StaticPrefix(reader) => reader.poll_read_vectored(cx, bufs),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum WadEntryExtra {
     None,
@@ -325,16 +433,22 @@ struct WadEntry {
 }
 
 impl WadEntry {
-    async fn read_lump(&self, mut file: smol::fs::File) -> Result<Lump, LumpFileError> {
+    async fn read<'file>(&self, file: &'file mut smol::fs::File) -> Result<WadEntryFileReader<'_, 'file>, std::io::Error> {
         file.seek(SeekFrom::Start(self.offset as u64)).await?;
         let reader = file.take(self.size as u64);
-        match &self.extra {
-            WadEntryExtra::None => Ok(Lump::new(self.l_type, reader, self.hash.clone())),
-            WadEntryExtra::StaticPrefix(data) => {
-                let reader = smol::io::Cursor::new(data.clone()).chain(reader);
-                Ok(Lump::new(self.l_type, reader, self.hash.clone()))
+        let reader = match &self.extra {
+            WadEntryExtra::None => WadEntryFileReader::Standard(reader),
+            WadEntryExtra::StaticPrefix(prefix) => {
+                let reader = Cursor::new(prefix).chain(reader);
+                WadEntryFileReader::StaticPrefix(reader)
             }
-        }
+        };
+        Ok(reader)
+    }
+
+    async fn read_lump(&self, mut file: smol::fs::File) -> Result<Lump, LumpLoadError> {
+        let lump = Lump::read(self.l_type, self.read(&mut file).await?).await?;
+        lump.check_hash(&self.hash)
     }
 }
 
@@ -342,7 +456,7 @@ impl WadEntry {
 struct Wad {
     #[allow(unused)]
     w_type: WadType,
-    data: HashMap<ResourceId, WadEntry>,
+    data: HashMap<ResourceId, Arc<WadEntry>>,
 }
 
 impl Wad {
@@ -556,14 +670,17 @@ impl Wad {
                 // Lump already has a hash
                 continue
             }
-            file.seek(SeekFrom::Start(entry.offset as u64)).await?;
             let mut sha256 = Sha256::new();
             smol::io::copy(
-                file.take(entry.size as u64),
+                entry.read(file).await?,
                 smol::io::AssertAsync::new(&mut sha256),
             ).await?;
             entry.hash = BASE64_STANDARD.encode(sha256.finalize());
         }
+
+        let data = data.into_iter()
+            .map(|(k, v)| (k, Arc::new(v)))
+            .collect::<HashMap<_, _>>();
 
         Ok(Self {
             w_type,
@@ -580,26 +697,27 @@ struct ZipEntry {
 }
 
 impl ZipEntry {
-    async fn read_lump(&self, file: smol::fs::File) -> Result<Lump, LumpFileError> {
+    async fn read_lump(&self, file: smol::fs::File) -> Result<Lump, LumpLoadError> {
         let reader = ZipFileReader::new(BufReader::new(file)).await?;
         for idx in 0..reader.file().entries().len() {
             let entry = reader.file().entries().get(idx).unwrap();
             let path = Zip::sanitize_path(entry.filename().as_str()?);
             if path == self.path {
-                return Ok(Lump::new(
-                    self.l_type,
-                    reader.into_entry(idx).await?,
-                    self.hash.clone(),
-                ))
+                let entry_reader = reader.into_entry(idx).await?;
+                let lump = Lump::read(self.l_type, entry_reader).await?;
+                return lump.check_hash(&self.hash)
             }
         }
-        Err(LumpFileError::Other(format!("zip file missing entry path: '{}'", self.path.display()).into()))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("zip file missing entry path: '{}'", self.path.display()),
+        ).into())
     }
 }
 
 #[derive(Debug)]
 struct Zip {
-    data: HashMap<ResourceId, ZipEntry>,
+    data: HashMap<ResourceId, Arc<ZipEntry>>,
 }
 
 impl Zip {
@@ -639,11 +757,11 @@ impl Zip {
             ).await?;
             let hash = BASE64_STANDARD.encode(sha256.finalize());
 
-            data.insert(id, ZipEntry {
+            data.insert(id, Arc::new(ZipEntry {
                 l_type,
                 path,
                 hash,
-            });
+            }));
         }
 
         Ok(Self {
@@ -655,137 +773,163 @@ impl Zip {
 #[derive(Debug)]
 enum LumpFileType {
     None,
-    Wad(Wad),
-    Zip(Zip),
+    Wad {
+        wad: Wad,
+        modified: SystemTime,
+    },
+    Zip {
+        zip: Zip,
+        modified: SystemTime,
+    },
 }
 
 impl LumpFileType {
     async fn read(path: &Path) -> Result<Self, LumpFileError> {
-        let mut file = smol::fs::File::open(path).await?;
-        match path.extension().and_then(OsStr::to_str).map(|s| s.to_lowercase()) {
-            Some(ext) => {
-                match ext.as_str() {
-                    "wad" | "iwad" => {
-                        Ok(Self::Wad(Wad::read(&mut file).await?))
-                    },
-                    "zip" | "pk3" | "pkz" | "pke" | "ipk3" => {
-                        Ok(Self::Zip(Zip::read(&mut file).await?))
-                    },
-                    _ => Err(LumpFileError::UnknownFileType(path.to_string_lossy().to_string())),
-                }
-            },
-            None => Err(LumpFileError::UnknownFileType(path.to_string_lossy().to_string())),
+        loop {
+            let mut file = smol::fs::File::open(path).await?;
+            let start_modified = file.metadata().await?.modified()?;
+            let file_type = match path.extension().and_then(OsStr::to_str).map(|s| s.to_lowercase()) {
+                Some(ext) => {
+                    match ext.as_str() {
+                        "wad" | "iwad" => {
+                            Self::Wad {
+                                wad: Wad::read(&mut file).await?,
+                                modified: start_modified,
+                            }
+                        },
+                        "zip" | "pk3" | "pkz" | "pke" | "ipk3" => {
+                            Self::Zip {
+                                zip: Zip::read(&mut file).await?,
+                                modified: start_modified,
+                            }
+                        },
+                        _ => return Err(LumpFileError::UnknownFileType(path.to_string_lossy().to_string())),
+                    }
+                },
+                None => return Err(LumpFileError::UnknownFileType(path.to_string_lossy().to_string())),
+            };
+            let end_modified = file.metadata().await?.modified()?;
+            if start_modified != end_modified {
+                debug!(?path, "Lump file modified during read, retrying");
+                continue
+            }
+            return Ok(file_type)
         }
     }
 
-    async fn load_lump(&self, path: &Path, id: &ResourceId) -> Result<Lump, LumpFileError> {
+    async fn load_lump(&self, path: &Path, id: ResourceId) -> Result<Lump, LumpLoadError> {
         match self {
-            Self::None => Err(LumpFileError::NotFound(id.clone())),
-            Self::Wad(wad) => {
+            Self::None => Err(LumpLoadError::NotFound(id)),
+            Self::Wad { wad, .. } => {
                 let file = smol::fs::File::open(path).await?;
-                wad.data.get(id)
-                    .ok_or(LumpFileError::NotFound(id.clone()))?
+                wad.data.get(&id)
+                    .ok_or(LumpLoadError::NotFound(id))?
                     .read_lump(file).await
             },
-            Self::Zip(zip) => {
+            Self::Zip { zip, .. } => {
                 let file = smol::fs::File::open(path).await?;
-                zip.data.get(id)
-                    .ok_or(LumpFileError::NotFound(id.clone()))?
+                zip.data.get(&id)
+                    .ok_or(LumpLoadError::NotFound(id))?
                     .read_lump(file).await
             },
         }
     }
 
-    fn hashes(&self) -> LumpFileHashIter<'_> {
-        match self {
-            Self::None => LumpFileHashIter::None,
-            Self::Wad(wad) => LumpFileHashIter::Wad(wad.data.iter()),
-            Self::Zip(zip) => LumpFileHashIter::Zip(zip.data.iter()),
-        }
-    }
-
-    fn hash(&self, id: &ResourceId) -> Option<&String> {
+    fn modified(&self) -> Option<SystemTime> {
         match self {
             Self::None => None,
-            Self::Wad(wad) => wad.data.get(id).map(|e| &e.hash),
-            Self::Zip(zip) => zip.data.get(id).map(|e| &e.hash),
+            Self::Wad { modified, .. } |
+            Self::Zip { modified, .. } => Some(*modified),
         }
     }
 
-    // TODO: create a better watcher iterator for this
-    fn diff_hashes(
-        &self,
-        other: &LumpFileType,
-        watcher: &ResourceWatcher,
-    ) -> HashMap<ResourceId, ResourceUpdate> {
-        let mut diff = HashMap::new();
-
-        for (id, hash) in self.hashes() {
-            if watcher.is_watched(id) {
-                if let Some(other_hash) = other.hash(id) {
-                    if hash != other_hash {
-                        diff.insert(id.clone(), ResourceUpdate::Modified(hash.clone()));
-                    }
-                } else {
-                    diff.insert(id.clone(), ResourceUpdate::Added(hash.clone()));
-                }
-            }
+    fn lump_count(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Wad { wad, .. } => wad.data.len(),
+            Self::Zip { zip, .. } => zip.data.len(),
         }
+    }
 
-        for (id, _) in other.hashes() {
-            if watcher.is_watched(id) {
-                if self.hash(id).is_none() {
-                    diff.insert(id.clone(), ResourceUpdate::Removed);
-                }
-            }
-        }
+    fn notify_watcher_remove(&self, watcher: &Arc<ResourceWatcher>) {
+        let iter = watcher.watched_ids()
+            .into_iter()
+            .map_hashes_for_ids(self)
+            .map(|(id, hash)| (id, ResourceUpdate::Removed(hash.clone())));
+        watcher.notify_bulk_update(iter);
+    }
 
-        diff
+    fn notify_watcher_added(&self, watcher: &Arc<ResourceWatcher>) {
+        let iter = watcher.watched_ids()
+            .into_iter()
+            .map_hashes_for_ids(self)
+            .map(|(id, hash)| (id, ResourceUpdate::Added(hash.clone())));
+        watcher.notify_bulk_update(iter);
     }
 }
 
-enum LumpFileHashIter<'a> {
-    None,
-    Wad(std::collections::hash_map::Iter<'a, ResourceId, WadEntry>),
-    Zip(std::collections::hash_map::Iter<'a, ResourceId, ZipEntry>),
+struct LumpFileHashForIdIter<'a, I> {
+    lump_file: &'a LumpFileType,
+    ids: I,
 }
 
-impl<'a> Iterator for LumpFileHashIter<'a> {
-    type Item = (&'a ResourceId, &'a String);
+impl<'a, I> Iterator for LumpFileHashForIdIter<'a, I>
+where
+    I: Iterator<Item=ResourceId>,
+{
+    type Item = (ResourceId, &'a String);
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::None => None,
-            Self::Wad(iter) => iter.next()
-                .map(|(id, entry)| (id, &entry.hash)),
-            Self::Zip(iter) => iter.next()
-                .map(|(id, entry)| (id, &entry.hash)),
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        match self {
-            Self::None => (0, Some(0)),
-            Self::Wad(iter) => iter.size_hint(),
-            Self::Zip(iter) => iter.size_hint(),
+        let id = self.ids.next()?;
+        match &self.lump_file {
+            LumpFileType::None => None,
+            LumpFileType::Wad { wad, .. } => {
+                let hash = &wad.data.get(&id)?.hash;
+                Some((id, hash))
+            },
+            LumpFileType::Zip { zip, .. } => {
+                let hash = &zip.data.get(&id)?.hash;
+                Some((id, hash))
+            },
         }
     }
 }
 
-impl<'a> ExactSizeIterator for LumpFileHashIter<'a> {}
+impl<'a, I> ExactSizeIterator for LumpFileHashForIdIter<'a, I>
+where
+    I: Iterator<Item=ResourceId> + ExactSizeIterator,
+{}
 
-impl ResourceHashProvider for LumpFileType {
-    #[inline]
-    fn hash(&self, id: &ResourceId) -> Option<String> {
-        LumpFileType::hash(self, id).cloned()
+impl<'a, I> FusedIterator for LumpFileHashForIdIter<'a, I>
+where
+    I: Iterator<Item=ResourceId> + FusedIterator,
+{}
+
+trait LumpFileHashForIdIterExt {
+    fn map_hashes_for_ids(self, lump_file: &LumpFileType) -> LumpFileHashForIdIter<'_, Self>
+    where
+        Self: Sized;
+}
+
+impl<I> LumpFileHashForIdIterExt for I
+where
+    I: Iterator<Item=ResourceId>
+{
+    #[inline(always)]
+    fn map_hashes_for_ids(self, lump_file: &LumpFileType) -> LumpFileHashForIdIter<'_, Self> {
+        LumpFileHashForIdIter {
+            ids: self,
+            lump_file,
+        }
     }
 }
 
 #[derive(Debug)]
 pub struct LumpFile {
     path: PathBuf,
-    inner: Arc<smol::lock::RwLock<LumpFileType>>,
-    watcher: ResourceWatcher,
+    cache: smol::lock::RwLock<Cache<ResourceId, Arc<Lump>, LumpWeighter>>,
+    inner: smol::lock::RwLock<LumpFileType>,
+    watcher: RwLock<Option<Arc<ResourceWatcher>>>,
 }
 
 impl LumpFile {
@@ -795,22 +939,75 @@ impl LumpFile {
     }
 
     async fn open_impl(path: &Path) -> Result<Self, LumpFileError> {
+        // TODO: configure cache size
+        let cache = smol::lock::RwLock::new(Cache::with_weighter(
+            1024,
+            1024 * 1024 * 64, // 64 MB
+            LumpWeighter,
+        ));
+
         let lump_file = LumpFileType::read(path).await?;
-        let inner = Arc::new(smol::lock::RwLock::new(lump_file));
-        let watcher = ResourceWatcher::new(inner.clone());
+        let inner = smol::lock::RwLock::new(lump_file);
 
         Ok(Self {
             path: path.to_path_buf(),
+            cache,
             inner,
-            watcher,
+            watcher: RwLock::new(None),
         })
     }
 
-    fn set_lump_file(&self, new_lump_file: LumpFileType) {
-        let mut inner = self.inner.write_blocking();
-        let diff = new_lump_file.diff_hashes(&inner, &self.watcher);
-        self.watcher.notify_update(diff.into());
-        *inner = new_lump_file;
+    fn watcher_update(
+        watcher: &Arc<ResourceWatcher>,
+        prev_lump_file: &LumpFileType,
+        new_lump_file: &LumpFileType,
+    ) {
+        let _watcher_lock = watcher.lock_updates();
+
+        let watched_ids = watcher.watched_ids();
+
+        let prev_iter = watched_ids.iter()
+            .copied()
+            .map_hashes_for_ids(prev_lump_file)
+            .map(|(id, hash)| (id, ResourceUpdate::Removed(hash.clone())));
+        watcher.notify_bulk_update(prev_iter);
+
+        let new_iter = watched_ids.into_iter()
+            .map_hashes_for_ids(new_lump_file)
+            .map(|(id, hash)| (id, ResourceUpdate::Added(hash.clone())));
+        watcher.notify_bulk_update(new_iter);
+    }
+
+    async fn reload_inner(
+        &self,
+        cache: &smol::lock::RwLockWriteGuard<'_, Cache<ResourceId, Arc<Lump>, LumpWeighter>>,
+        inner: &mut smol::lock::RwLockWriteGuard<'_, LumpFileType>,
+    ) -> Result<(), LumpFileError> {
+        cache.clear();
+
+        let result = LumpFileType::read(&self.path).await;
+        let (new_lump_file, result) = match result {
+            Ok(new_lump_file) => {
+                debug!(
+                    path = ?self.path, lump_count = ?new_lump_file.lump_count(),
+                    "Reloaded lump file source"
+                );
+                (new_lump_file, Ok(()))
+            },
+            Err(error) => {
+                error!(path = ?self.path, ?error, "Failed to reload lump file source");
+                (LumpFileType::None, Err(error))
+            },
+        };
+
+        {
+            let watcher = self.watcher.read();
+            if let Some(watcher) = watcher.as_ref() {
+                Self::watcher_update(watcher, &**inner, &new_lump_file);
+            }
+        }
+        **inner = new_lump_file;
+        result
     }
 }
 
@@ -821,43 +1018,93 @@ impl ResourceSourceFile for LumpFile {
     }
 
     fn reload(&self) {
-        let result = future::block_on(LumpFileType::read(&self.path));
-        let new_lump_file = match result {
-            Ok(new_lump_file) => {
-                debug!(
-                    path = ?self.path, lump_count = ?new_lump_file.hashes().len(),
-                    "Reloaded lump file source"
-                );
-                new_lump_file
-            },
-            Err(error) => {
-                error!(path = ?self.path, ?error, "Failed to reload lump file source");
-                LumpFileType::None
-            }
-        };
-
-        self.set_lump_file(new_lump_file);
+        trace!(path = ?self.path, "Lump file reload triggered by file watcher");
+        future::block_on(async {
+            let cache = self.cache.write().await;
+            let mut inner = self.inner.write().await;
+            let _ = self.reload_inner(&cache, &mut inner).await;
+        });
     }
 
     fn invalidate(&self) {
-        self.set_lump_file(LumpFileType::None);
+        future::block_on(async {
+            let cache = self.cache.write().await;
+            let mut inner = self.inner.write().await;
+            cache.clear();
+            {
+                let watcher = self.watcher.read();
+                if let Some(watcher) = watcher.as_ref() {
+                    Self::watcher_update(watcher, &*inner, &LumpFileType::None);
+                }
+            }
+            *inner = LumpFileType::None;
+        });
     }
 }
 
 #[async_trait]
 impl ResourceSource for LumpFile {
-    #[inline]
-    fn hash(&self, id: &ResourceId) -> Option<ResourceDataSource> {
-        self.inner.read_blocking().hash(id).map(|h| ResourceDataSource::new(h.clone()))
+    async fn find_data(
+        &self,
+        id: ResourceId,
+        _src_type: ResourceLoaderSourceType,
+        _src_select: ResourceIdSelectSlice<'_>,
+    ) -> ResourceMetadataResult {
+        loop {
+            let start_modified = 'check_cache: {
+                let cache = self.cache.read().await;
+                let entry_result = cache.entry_async(
+                    &id,
+                    |_, lump| EntryAction::Retain(lump.clone()),
+                ).await;
+                let entry = match entry_result {
+                    EntryResult::Retained(lump) => {
+                        let hash = lump.hash.clone();
+                        let lump_handle = LumpDataHandle::from(lump.clone());
+                        return Ok(vec![ResourceMetadata::new(lump_handle, hash)])
+                    },
+                    EntryResult::Vacant(entry) => entry,
+                    _ => unreachable!(),
+                };
+
+                let inner = self.inner.read().await;
+                let lump = match inner.load_lump(&self.path, id).await {
+                    Ok(lump) => Arc::new(lump),
+                    Err(LumpLoadError::MismatchedHash { actual, expected }) => {
+                        trace!(path = ?self.path, %id, %actual, %expected, "Mismatched hashed, triggering lump file reload");
+                        break 'check_cache inner.modified()
+                    },
+                    Err(e) => return Err(e.into()),
+                };
+
+                let _ = entry.insert(lump.clone());
+                let hash = lump.hash.clone();
+                let lump_handle = LumpDataHandle::from(lump);
+                return Ok(vec![ResourceMetadata::new(lump_handle, hash)])
+            };
+
+            let mut cache = self.cache.write().await;
+            let mut inner = self.inner.write().await;
+
+            if start_modified != inner.modified() {
+                // 'inner' was already reloaded between lock acquires, attempt to read again
+                continue
+            }
+
+            self.reload_inner(&mut cache, &mut inner).await?;
+        }
     }
 
-    #[inline]
-    async fn load(&self, id: &ResourceId) -> ResourceDataResult {
-        Ok(self.inner.read().await.load_lump(&self.path, id).await?.into())
-    }
-
-    fn watcher(&self) -> &ResourceWatcher {
-        &self.watcher
+    fn set_watcher(&self, new_watcher: Option<Arc<ResourceWatcher>>) {
+        let inner = self.inner.read_blocking();
+        let mut old_watcher = self.watcher.write();
+        if let Some(old_watcher) = old_watcher.as_ref() {
+            inner.notify_watcher_remove(old_watcher);
+        }
+        if let Some(new_watcher) = &new_watcher {
+            inner.notify_watcher_added(new_watcher);
+        }
+        *old_watcher = new_watcher;
     }
 }
 
@@ -877,12 +1124,13 @@ impl ListSourcesCommand {
     }
 }
 
+#[async_trait]
 impl Command for ListSourcesCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::Equal(0).check(parameters.len() as u32)?;
 
         info!("Lump Sources:");
-        for (idx, lump_file) in self.lump_files.read().iter().enumerate() {
+        for (idx, (_, lump_file)) in self.lump_files.read().iter().enumerate() {
             info!("{idx}: {:?}", lump_file.path());
         }
 
@@ -906,8 +1154,9 @@ impl MoveSourceCommand {
     }
 }
 
+#[async_trait]
 impl Command for MoveSourceCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::Equal(2).check(parameters.len() as u32)?;
 
         let src_idx = parameters[0].parse::<usize>()
@@ -923,9 +1172,15 @@ impl Command for MoveSourceCommand {
         if dst_idx >= len {
             return Err(CommandError::InvalidParameter(format!("{dst_idx} must be < {len}")))
         }
+        let dst_idx = if src_idx < dst_idx {
+            // adjust if inserting after the removal
+            dst_idx - 1
+        } else {
+            dst_idx
+        };
 
-        let source = lump_files.remove(src_idx);
-        lump_files.insert(dst_idx, source);
+        let (src_id, source) = lump_files.remove(src_idx);
+        lump_files.insert_with_id(dst_idx, src_id, source);
         info!("Moved {src_idx} => {dst_idx}");
 
         Ok(())
@@ -948,8 +1203,9 @@ impl AddSourceCommand {
     }
 }
 
+#[async_trait]
 impl Command for AddSourceCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::Range { min: 1, max: 2 }.check(parameters.len() as u32)?;
 
         let (idx, path) = match parameters.len() {
@@ -962,7 +1218,7 @@ impl Command for AddSourceCommand {
             _ => unreachable!(),
         };
 
-        let lump_file = future::block_on(LumpFile::open(path))
+        let lump_file = LumpFile::open(path).await
             .map_err(|error| CommandError::CommandFailure(Box::new(error)))?;
 
         match idx {
@@ -1003,8 +1259,9 @@ impl RemoveSourceCommand {
     }
 }
 
+#[async_trait]
 impl Command for RemoveSourceCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::Equal(1).check(parameters.len() as u32)?;
 
         let idx = parameters[0].parse::<usize>()
@@ -1016,35 +1273,43 @@ impl Command for RemoveSourceCommand {
             return Err(CommandError::InvalidParameter(format!("{idx} must be < {len}")))
         }
 
-        let source = lump_files.remove(idx);
+        let (_, source) = lump_files.remove(idx);
         info!("Removed {idx}: {:?}", source.path);
 
         Ok(())
     }
 }
 
-pub struct MarkerLump {}
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MarkerLump;
 
 impl ResourceDefaultLoader for MarkerLump {
     type Loader = MarkerLumpLoader;
 
     fn default_loader() -> Self::Loader {
-        MarkerLumpLoader(())
+        MarkerLumpLoader
     }
 }
 
-pub struct MarkerLumpLoader(());
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MarkerLumpLoader;
 
 #[async_trait]
 impl ResourceLoader for MarkerLumpLoader {
     type Output = MarkerLump;
+    type Key = ();
 
     async fn load(
         &self,
-        _data: ResourceReadData,
+        _data: ResourceLoadDataSet,
         _ctx: &ResourceLoadContext,
     ) -> Result<Box<MarkerLump>, ResourceLoadError> {
         // Marker lumps don't actually have data
-        Ok(Box::new(MarkerLump {}))
+        Ok(Box::new(MarkerLump))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }

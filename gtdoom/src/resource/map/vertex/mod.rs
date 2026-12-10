@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use educe::Educe;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use i_triangle::i_overlay::i_float::float::compatible::FloatPointCompatible;
 use smol::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
@@ -124,7 +124,7 @@ pub struct Vertices(Vec<Vertex>);
 impl Vertices {
     #[inline]
     pub fn lump_loader() -> VerticesLumpLoader {
-        VerticesLumpLoader {}
+        VerticesLumpLoader
     }
 
     pub async fn read(
@@ -150,17 +150,32 @@ impl Vertices {
     }
 }
 
-pub struct VerticesLumpLoader {}
+impl ResourceDefaultLoader for Vertices {
+    type Loader = VerticesLumpLoader;
+
+    #[inline(always)]
+    fn default_loader() -> Self::Loader {
+        VerticesLumpLoader
+    }
+}
+
+pub struct VerticesLumpLoader;
 
 #[async_trait]
 impl ResourceLoader for VerticesLumpLoader {
     type Output = Vertices;
+    type Key = ();
 
     async fn load(
         &self,
-        data: ResourceReadData,
+        data: ResourceLoadDataSet,
         _ctx: &ResourceLoadContext,
     ) -> Result<Box<Vertices>, ResourceLoadError> {
         Ok(Box::new(Vertices::read(data).await?))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }

@@ -2,14 +2,14 @@ use async_trait::async_trait;
 use bitflags::bitflags;
 use educe::Educe;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{Resource, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{Resource, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::debug;
 
-use crate::resource::indexed::{IndexedVec, IndexedArc};
+use crate::resource::indexed::{IndexedArc, IndexedVec};
 use crate::resource::map::sidedef::{Sidedef, Sidedefs};
 use crate::resource::map::vertex::{Vertex, Vertices};
 use crate::resource::map::{MapFormat, MapType};
@@ -431,18 +431,21 @@ pub struct LinedefsLumpLoader {
 #[async_trait]
 impl ResourceLoader for LinedefsLumpLoader {
     type Output = Linedefs;
+    type Key = (MapType, MapFormat);
 
     async fn load(
         &self,
-        data: ResourceReadData,
+        data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Linedefs>, ResourceLoadError> {
+        let id = ctx.key().id();
+        let root = PathBuf::from(id.as_str());
         let vertices_fut = ctx.get_with_loader(
-            PathBuf::from(ctx.id().as_str()).parent().unwrap().join("VERTEXES"),
+            root.parent().unwrap().join("VERTEXES"),
             Vertices::lump_loader(),
         );
         let sidedefs_fut = ctx.get_with_loader(
-            PathBuf::from(ctx.id().as_str()).parent().unwrap().join("SIDEDEFS"),
+            root.parent().unwrap().join("SIDEDEFS"),
             Sidedefs::lump_loader(self.map_type),
         );
         Ok(Box::new(Linedefs::read(
@@ -452,5 +455,10 @@ impl ResourceLoader for LinedefsLumpLoader {
             vertices_fut.await?,
             sidedefs_fut.await?,
         ).await?))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        (self.map_type, self.map_format)
     }
 }

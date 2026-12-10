@@ -17,15 +17,17 @@ chrono = "0.4"
 cordic = "0.1.5"
 educe = "0.6"
 fixed = { version = "1.30", features = ["num-traits"] }
-gtether = { version = "0.2.3", features = ["gui"] }
+gtether = { version = "0.3.0", features = ["gui"] }
 image = "0.25"
 i_triangle = "0.36"
 nalgebra-glm = { version = "0.19", features = ["convert-bytemuck"] }
 num-traits = "0.2.19"
+ouroboros = "0.18.5"
 parking_lot = "0.12"
 parry2d = "0.22"
 parry3d = "0.22"
-quick_cache = "0.6"
+pin-project = "1.2"
+quick_cache = "0.8.0"
 regex = "1.11"
 sanitize-filename = "0.6"
 sha2 = "0.10"

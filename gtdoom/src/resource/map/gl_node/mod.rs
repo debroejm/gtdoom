@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use educe::Educe;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{Resource, ResourceLoadError, ResourceLoader, ResourceLoaderDefault, ResourceLock, ResourceReadData};
+use gtether::resource::{Resource, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderDefault, ResourceLock};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::fmt;
 use std::fmt::{Display, Formatter};
@@ -534,7 +534,7 @@ impl GlNodesLumpLoader {
         ctx: &ResourceLoadContext,
         path: P,
     ) -> Result<PathBuf, GlNodesLoadError> {
-        let id = PathBuf::from(ctx.id().as_str());
+        let id = PathBuf::from(ctx.key().id().as_str());
         match id.parent() {
             Some(parent) => Ok(parent.join(path)),
             None => Err(GlNodesLoadError::InvalidIdPath(path.as_ref().to_path_buf()))
@@ -545,10 +545,11 @@ impl GlNodesLumpLoader {
 #[async_trait]
 impl ResourceLoader for GlNodesLumpLoader {
     type Output = GlNodes;
+    type Key = (MapType, MapFormat);
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext
     ) -> Result<Box<GlNodes>, ResourceLoadError> {
         let vertices_fut = ctx.get_with_loader(
@@ -579,9 +580,14 @@ impl ResourceLoader for GlNodesLumpLoader {
                 warn!(?metadata, "Unsupported NodesType; treating lump as non-existent");
                 // TODO: add support in upstream gTether to allow defaulting/alternate loading on
                 //  error types other than just ResourceLoadError::NotFound()
-                Err(ResourceLoadError::NotFound(ctx.id()))
+                Err(ResourceLoadError::NotFound(ctx.key().id()))
             }
         }
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        (self.map_type, self.map_format)
     }
 }
 

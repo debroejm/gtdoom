@@ -3,7 +3,7 @@ use bitflags::bitflags;
 use educe::Educe;
 use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use smol::io::AsyncReadExt;
 use std::time::Duration;
 use tracing::debug;
@@ -506,10 +506,11 @@ pub struct SectorsLumpLoader {
 #[async_trait]
 impl ResourceLoader for SectorsLumpLoader {
     type Output = Sectors;
+    type Key = MapType;
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         _ctx: &ResourceLoadContext,
     ) -> Result<Box<Sectors>, ResourceLoadError> {
         let mut bytes = [0; Sector::BYTE_COUNT];
@@ -529,5 +530,10 @@ impl ResourceLoader for SectorsLumpLoader {
         }
         debug!(count = ?sectors.len(), "Loaded Sectors");
         Ok(Box::new(Sectors(sectors.into())))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        self.map_type
     }
 }

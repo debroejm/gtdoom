@@ -1,15 +1,15 @@
 use async_trait::async_trait;
 use bitflags::bitflags;
+use educe::Educe;
 use gtether::render::image::VKImageViewSource;
-use gtether::render::Renderer;
+use gtether::render::{Renderer, RendererId};
+use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use image::{DynamicImage, GenericImage, GenericImageView};
 use smol::io::AsyncReadExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use educe::Educe;
-use gtether::resource::id::ResourceId;
 use vulkano::image::view::ImageView;
 
 use crate::resource::flat::Flat;
@@ -101,10 +101,11 @@ pub struct TextureLoader {
 #[async_trait]
 impl ResourceLoader for TextureLoader {
     type Output = Texture;
+    type Key = RendererId;
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Texture>, ResourceLoadError> {
         let mut header = [0; 1];
@@ -234,6 +235,11 @@ impl ResourceLoader for TextureLoader {
             }
         }
     }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        self.renderer.id()
+    }
 }
 
 pub struct FlatTextureLoader {
@@ -243,10 +249,11 @@ pub struct FlatTextureLoader {
 #[async_trait]
 impl ResourceLoader for FlatTextureLoader {
     type Output = Texture;
+    type Key = RendererId;
 
     async fn load(
         &self,
-        data: ResourceReadData,
+        data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext
     ) -> Result<Box<Texture>, ResourceLoadError> {
         let flat = Flat::default_loader().load(
@@ -267,5 +274,10 @@ impl ResourceLoader for FlatTextureLoader {
             size,
             image_view,
         }))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        self.renderer.id()
     }
 }

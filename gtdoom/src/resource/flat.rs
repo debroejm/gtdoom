@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use image::{ImageBuffer, ImageReader, Rgba, RgbaImage};
 use smol::io::AsyncReadExt;
 use std::io::Cursor;
@@ -47,20 +47,21 @@ impl ResourceDefaultLoader for Flat {
     type Loader = FlatLoader;
 
     fn default_loader() -> Self::Loader {
-        FlatLoader(())
+        FlatLoader
     }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct FlatLoader(());
+pub struct FlatLoader;
 
 #[async_trait]
 impl ResourceLoader for FlatLoader {
     type Output = Flat;
+    type Key = ();
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Flat>, ResourceLoadError> {
         let mut raw = Vec::new();
@@ -85,5 +86,10 @@ impl ResourceLoader for FlatLoader {
 
             Ok(Box::new(flat.to_flat(palette)))
         }
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
     }
 }

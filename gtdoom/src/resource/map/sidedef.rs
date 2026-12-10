@@ -1,16 +1,16 @@
 use async_trait::async_trait;
 use educe::Educe;
+use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{Resource, ResourceLoadError, ResourceLoader, ResourceReadData};
+use gtether::resource::{Resource, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
 use smol::io::AsyncReadExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use gtether::resource::id::ResourceId;
 use tracing::debug;
 
-use crate::resource::indexed::{IndexedVec, IndexedArc};
-use crate::resource::map::sector::{Sector, Sectors};
+use crate::resource::indexed::{IndexedArc, IndexedVec};
 use crate::resource::map::MapType;
+use crate::resource::map::sector::{Sector, Sectors};
 use crate::resource::string_from_bytes_until_nul_checked;
 use crate::resource::texture::TextureId;
 
@@ -193,14 +193,18 @@ pub struct SidedefsLumpLoader {
 #[async_trait]
 impl ResourceLoader for SidedefsLumpLoader {
     type Output = Sidedefs;
+    type Key = MapType;
 
     async fn load(
         &self,
-        mut data: ResourceReadData,
+        mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Sidedefs>, ResourceLoadError> {
+        let id = ctx.key().id();
+        let root = PathBuf::from(id.as_str());
+
         let sectors = ctx.get_with_loader(
-            PathBuf::from(ctx.id().as_str()).parent().unwrap().join("SECTORS"),
+            root.parent().unwrap().join("SECTORS"),
             Sectors::lump_loader(self.map_type),
         ).await?;
 
@@ -228,5 +232,10 @@ impl ResourceLoader for SidedefsLumpLoader {
             inner: sidedefs.into(),
             sectors,
         }))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        self.map_type
     }
 }

@@ -1,24 +1,24 @@
 use async_trait::async_trait;
 use educe::Educe;
+use gtether::Engine;
 use gtether::app::Application;
+use gtether::console::Console;
 use gtether::console::command::{Command, CommandError, CommandRegistry, CommandTree, ParamCountCheck};
 use gtether::console::gui::{BackgroundImage, ConsoleGui, ConsoleGuiBackground};
 use gtether::console::log::ConsoleLog;
-use gtether::console::Console;
 use gtether::gui::input::{InputDelegateEvent, InputStateLayer, KeyCode, MouseButton, MouseScrollDelta};
 use gtether::gui::window::winit::{CreateWindowInfo, WindowAttributes, WindowHandle, WinitDriver};
 use gtether::net::driver::NoNetDriver;
 use gtether::render::font::glyph::GlyphFontLoader;
+use gtether::render::font::sheet::{FontSheetLoader, UnicodeFontSheetMap};
 use gtether::render::render_pass::EngineRenderPassBuilder;
 use gtether::render::uniform::Uniform;
 use gtether::resource::manager::ResourceManager;
 use gtether::resource::source::fs::ResourceSourceFilesHandle;
 use gtether::util::tick_loop::{TickLoopBuilder, TickLoopHandle};
 use gtether::worker::WorkerPool;
-use gtether::Engine;
 use parking_lot::{Mutex, RwLock};
 use parry3d::na::{Isometry3, Point3, Translation3};
-use smol::future;
 use std::sync::Arc;
 use tracing::{debug, info};
 use vulkano::device::{DeviceExtensions, Features};
@@ -26,16 +26,16 @@ use vulkano::format::Format;
 use vulkano::image::SampleCount;
 use vulkano::render_pass::{AttachmentDescription, AttachmentLoadOp, AttachmentStoreOp};
 
+use crate::WorkerPriority;
 use crate::geometry::line::Line;
 use crate::render::camera::{Camera, VP};
 use crate::resource::lump::{AddSourceCommand, ListSourcesCommand, LumpFile, MoveSourceCommand, RemoveSourceCommand};
+use crate::resource::map::Map;
 use crate::resource::map::blockmap::{Blockmap, BlockmapDimensions};
 use crate::resource::map::model::RENDER_CHUNK_SIZE;
 use crate::resource::map::model::{Chunk, MapModelData, MapRenderer};
 use crate::resource::map::vertex::{FixedFloat, FixedVertex};
-use crate::resource::map::Map;
 use crate::resource::patch::PatchViewLoader;
-use crate::WorkerPriority;
 
 #[derive(Debug)]
 pub struct DebugConfig {
@@ -56,8 +56,9 @@ struct DebugConfigWireframeCommand {
     debug_config: Arc<RwLock<DebugConfig>>,
 }
 
+#[async_trait]
 impl Command for DebugConfigWireframeCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::OneOf(vec![
             ParamCountCheck::Equal(0),
             ParamCountCheck::Equal(1),
@@ -100,16 +101,17 @@ struct ChangeMapCommand {
     camera: Arc<Uniform<VP, Camera>>,
 }
 
+#[async_trait]
 impl Command for ChangeMapCommand {
-    fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
+    async fn handle(&self, parameters: &[String]) -> Result<(), CommandError> {
         ParamCountCheck::Equal(1).check(parameters.len() as u32)?;
 
         let map_name = parameters[0].as_str();
-        let map = future::block_on(self.resources.get::<Map>(map_name))
+        let map = self.resources.get::<Map>(map_name).await
             .map_err(|e| CommandError::CommandFailure(Box::new(e)))?;
         info!(?map_name, ?map, "Loaded map");
 
-        let (chunks, map_model_data) = future::block_on(async {
+        let (chunks, map_model_data) = {
             let map = map.read();
 
             let map_bounds = {
@@ -170,8 +172,8 @@ impl Command for ChangeMapCommand {
             }
             let chunks = Blockmap::from_parts(block_dims, chunks);
 
-            Ok::<_, CommandError>((Arc::new(chunks), map_model_data))
-        })?;
+            (Arc::new(chunks), map_model_data)
+        };
         debug!(?map_name, "Parsed map model data");
 
         let renderer_camera = self.camera.clone();
@@ -273,7 +275,12 @@ impl Application for GtdoomClient {
             );
             let console_font = engine.resources().get_with_loader(
                 "console_font",
-                GlyphFontLoader::new(window.renderer().clone()),
+                FontSheetLoader::new(
+                    GlyphFontLoader::new(window.renderer().clone()),
+                    window.renderer().clone(),
+                    64.0,
+                    Arc::new(UnicodeFontSheetMap::basic_latin()),
+                )
             );
 
             (
@@ -291,7 +298,7 @@ impl Application for GtdoomClient {
 
         let console_gui = ConsoleGui::builder(self.console.clone())
             .window(&window)
-            .font(console_font)
+            .font_sheet(console_font)
             .background(ConsoleGuiBackground::Image(BackgroundImage::from_image(titlepic.clone())))
             .build().unwrap();
 
