@@ -946,11 +946,12 @@ impl LumpFile {
             LumpWeighter,
         ));
 
-        let lump_file = LumpFileType::read(path).await?;
+        let path = path.canonicalize()?;
+        let lump_file = LumpFileType::read(&path).await?;
         let inner = smol::lock::RwLock::new(lump_file);
 
         Ok(Self {
-            path: path.to_path_buf(),
+            path,
             cache,
             inner,
             watcher: RwLock::new(None),
