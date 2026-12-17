@@ -40,4 +40,7 @@ void main() {
     #else
         f_color = vec4(color.xyz * light, color.w);
     #endif
+    if (f_color.a < 0.1) {
+        discard;
+    }
 }
