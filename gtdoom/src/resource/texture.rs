@@ -5,9 +5,9 @@ use gtether::render::image::VKImageViewSource;
 use gtether::render::{Renderer, RendererId};
 use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
+use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType};
 use image::{DynamicImage, GenericImage, GenericImageView};
-use smol::io::AsyncReadExt;
+use smol::io::{AsyncRead, AsyncReadExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use vulkano::image::view::ImageView;
@@ -66,10 +66,92 @@ impl From<TextureId> for ResourceId {
 }
 
 #[derive(Debug)]
-pub struct Texture {
+pub struct TextureMetadata {
     pub flags: TextureFlags,
     pub scale: glm::TVec2<u8>,
     pub size: glm::TVec2<u16>,
+}
+
+impl TextureMetadata {
+    async fn read(reader: &mut (impl AsyncRead + Unpin)) -> Result<Self, std::io::Error> {
+        let mut buf = [0; 8];
+        reader.read_exact(&mut buf).await?;
+        let flags = TextureFlags::from_bits_truncate(
+            u16::from_le_bytes(buf[0..2].try_into().unwrap())
+        );
+        let scale = glm::vec2(buf[2], buf[3]);
+        let size = glm::vec2(
+            u16::from_le_bytes(buf[4..6].try_into().unwrap()),
+            u16::from_le_bytes(buf[6..8].try_into().unwrap()),
+        );
+
+        Ok(Self {
+            flags,
+            scale,
+            size,
+        })
+    }
+
+    #[inline(always)]
+    pub fn loader() -> TextureMetadataLoader {
+        TextureMetadataLoader
+    }
+
+    #[inline(always)]
+    pub fn flat_loader() -> FlatTextureMetadataLoader {
+        FlatTextureMetadataLoader
+    }
+}
+
+impl ResourceDefaultLoader for TextureMetadata {
+    type Loader = TextureMetadataLoader;
+
+    #[inline(always)]
+    fn default_loader() -> Self::Loader {
+        TextureMetadataLoader
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct TextureMetadataLoader;
+
+#[async_trait]
+impl ResourceLoader for TextureMetadataLoader {
+    type Output = TextureMetadata;
+    type Key = ();
+
+    async fn load(
+        &self,
+        mut data: ResourceLoadDataSet,
+        _ctx: &ResourceLoadContext,
+    ) -> Result<Box<Self::Output>, ResourceLoadError> {
+        let mut header = [0; 1];
+        data.read_exact(&mut header).await?;
+        let format = TextureFormat::from_byte(header[0])
+            .ok_or(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Unknown format type: {}", header[0]),
+            ))?;
+        match format {
+            TextureFormat::Doom => {
+                let metadata = TextureMetadata::read(&mut data).await?;
+                Ok(Box::new(metadata))
+            },
+            TextureFormat::ZDoom => {
+                unimplemented!("ZDoom texture format not yet supported")
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
+    }
+}
+
+#[derive(Debug)]
+pub struct Texture {
+    pub metadata: TextureMetadata,
     pub image_view: Arc<ImageView>,
 }
 
@@ -120,18 +202,11 @@ impl ResourceLoader for TextureLoader {
                 // Start loading pnames in the background
                 let pnames_fut = ctx.get::<PNames>("PNAMES");
 
-                let mut buf = [0; 10];
-                data.read_exact(&mut buf).await?;
-                let flags = TextureFlags::from_bits_truncate(
-                    u16::from_le_bytes(buf[0..2].try_into().unwrap())
-                );
-                let scale = glm::vec2(buf[2], buf[3]);
-                let size = glm::vec2(
-                    u16::from_le_bytes(buf[4..6].try_into().unwrap()),
-                    u16::from_le_bytes(buf[6..8].try_into().unwrap()),
-                );
+                let metadata = TextureMetadata::read(&mut data).await?;
 
-                let patch_count = i16::from_le_bytes(buf[8..10].try_into().unwrap()) as usize;
+                let mut buf = [0; 2];
+                data.read_exact(&mut buf).await?;
+                let patch_count = i16::from_le_bytes(buf) as usize;
                 let (strife_format, patch_count) = if patch_count == 0 {
                     // Assume Doom format, which has extra unused bytes
                     let mut buf = [0; 4];
@@ -166,8 +241,8 @@ impl ResourceLoader for TextureLoader {
                 }
 
                 let mut rgba_image = DynamicImage::new_rgba8(
-                    size.x as u32,
-                    size.y as u32,
+                    metadata.size.x as u32,
+                    metadata.size.y as u32,
                 ).to_rgba8();
 
                 let pnames_res = pnames_fut.await?;
@@ -224,9 +299,7 @@ impl ResourceLoader for TextureLoader {
                 ).await?;
 
                 Ok(Box::new(Texture {
-                    flags,
-                    scale,
-                    size,
+                    metadata,
                     image_view,
                 }))
             },
@@ -269,9 +342,11 @@ impl ResourceLoader for FlatTextureLoader {
         ).await?;
 
         Ok(Box::new(Texture {
-            flags: TextureFlags::empty(),
-            scale: glm::vec2(8, 8),
-            size,
+            metadata: TextureMetadata {
+                flags: TextureFlags::empty(),
+                scale: glm::vec2(8, 8),
+                size,
+            },
             image_view,
         }))
     }
@@ -279,5 +354,43 @@ impl ResourceLoader for FlatTextureLoader {
     #[inline(always)]
     fn key(&self) -> Self::Key {
         self.renderer.id()
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct FlatTextureMetadataLoader;
+
+#[async_trait]
+impl ResourceLoader for FlatTextureMetadataLoader {
+    type Output = TextureMetadata;
+    type Key = ();
+
+    async fn load(
+        &self,
+        _data: ResourceLoadDataSet,
+        ctx: &ResourceLoadContext,
+    ) -> Result<Box<Self::Output>, ResourceLoadError> {
+        let flat = ctx.get::<Flat>(ctx.key().id()).await?;
+
+        let size = {
+            let flat = flat.read();
+            glm::vec2(flat.image.width() as u16, flat.image.height() as u16)
+        };
+
+        Ok(Box::new(TextureMetadata {
+            flags: TextureFlags::empty(),
+            scale: glm::vec2(8, 8),
+            size,
+        }))
+    }
+
+    #[inline(always)]
+    fn key(&self) -> Self::Key {
+        ()
+    }
+
+    #[inline(always)]
+    fn source_type(&self) -> ResourceLoaderSourceType {
+        ResourceLoaderSourceType::Virtual
     }
 }

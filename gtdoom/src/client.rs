@@ -20,21 +20,17 @@ use gtether::worker::WorkerPool;
 use parking_lot::{Mutex, RwLock};
 use parry3d::na::{Isometry3, Point3, Translation3};
 use std::sync::Arc;
-use tracing::{debug, info};
+use tracing::info;
 use vulkano::device::{DeviceExtensions, Features};
 use vulkano::format::Format;
 use vulkano::image::SampleCount;
 use vulkano::render_pass::{AttachmentDescription, AttachmentLoadOp, AttachmentStoreOp};
 
 use crate::WorkerPriority;
-use crate::geometry::line::Line;
 use crate::render::camera::{Camera, VP};
 use crate::resource::lump::{AddSourceCommand, ListSourcesCommand, LumpFile, MoveSourceCommand, RemoveSourceCommand};
-use crate::resource::map::Map;
-use crate::resource::map::blockmap::{Blockmap, BlockmapDimensions};
-use crate::resource::map::model::RENDER_CHUNK_SIZE;
-use crate::resource::map::model::{Chunk, MapModelData, MapRenderer};
-use crate::resource::map::vertex::{FixedFloat, FixedVertex};
+use crate::resource::map::model::MapRenderer;
+use crate::resource::map::model::MapModel;
 use crate::resource::patch::PatchViewLoader;
 
 #[derive(Debug)]
@@ -107,74 +103,11 @@ impl Command for ChangeMapCommand {
         ParamCountCheck::Equal(1).check(parameters.len() as u32)?;
 
         let map_name = parameters[0].as_str();
-        let map = self.resources.get::<Map>(map_name).await
-            .map_err(|e| CommandError::CommandFailure(Box::new(e)))?;
-        info!(?map_name, ?map, "Loaded map");
-
-        let (chunks, map_model_data) = {
-            let map = map.read();
-
-            let map_bounds = {
-                let gl_nodes = map.gl_nodes().read();
-                let gl_vertices = gl_nodes.gl_vertices.read();
-                gl_vertices.calculate_bounds().map(|v| v.to_num::<i16>())
-            };
-            let block_dims = BlockmapDimensions::<RENDER_CHUNK_SIZE>::new(
-                map_bounds.min.cast(),
-                // Add +1 to size to force inclusive coverage of edges
-                (map_bounds.max - map_bounds.min).map(|v| v as u32 + 1),
-            );
-            let builders = Blockmap::from_fn(
-                block_dims,
-                |_| Mutex::new(Chunk::builder(
-                    self.resources.clone(),
-                    self.window.renderer().clone(),
-                ))
-            );
-
-            for linedef in map.linedefs().read().iter() {
-                let line = Line::<FixedFloat>::new(
-                    FixedVertex::from(linedef.start_vertex),
-                    FixedVertex::from(linedef.end_vertex),
-                );
-                for (builder, metadata) in builders.query(line) {
-                    builder.lock().add_linedef(&linedef, metadata.segment).await
-                        .map_err(|e| CommandError::CommandFailure(Box::new(e)))?;
-                }
-            }
-
-            {
-                let gl_nodes = map.gl_nodes().read();
-                let gl_vertices = gl_nodes.gl_vertices.read();
-                for ssector in &gl_nodes.gl_ssectors {
-                    let contour = ssector.contour(&gl_vertices)
-                        .map(|v| *v.to_fixed().into_inner())
-                        .collect::<Vec<_>>();
-                    debug_assert!(
-                        crate::geometry::contour_angle(&contour) > FixedFloat::ZERO,
-                        "CCW contour found: {contour:?}",
-                    );
-                    for (builder, metadata) in builders.query(contour) {
-                        let contour = metadata.contour.into_iter()
-                            .map(FixedVertex::from)
-                            .collect::<Vec<_>>();
-                        builder.lock().add_ssector(&ssector.sector, contour);
-                    }
-                }
-            }
-
-            let mut map_model_data = MapModelData::default();
-            let mut chunks = Vec::with_capacity(builders.dimensions().total_block_count());
-            for (_, builder) in builders.into_iter() {
-                let chunk = builder.into_inner().build(&mut map_model_data).await
-                    .map_err(|e| CommandError::CommandFailure(Box::new(e)))?;
-                chunks.push(chunk);
-            }
-            let chunks = Blockmap::from_parts(block_dims, chunks);
-
-            (Arc::new(chunks), map_model_data)
-        };
-        debug!(?map_name, "Parsed map model data");
+        let map_model = self.resources.get_with_loader(
+            map_name,
+            MapModel::loader(self.window.renderer().clone()),
+        ).await.map_err(|e| CommandError::CommandFailure(Box::new(e)))?;
+        info!(?map_name, "Loaded map");
 
         let renderer_camera = self.camera.clone();
         {
@@ -199,10 +132,9 @@ impl Command for ChangeMapCommand {
             .handler(move |renderer, subpass| MapRenderer::new(
                 debug_config,
                 renderer_camera,
-                chunks,
-                map_model_data,
+                map_model,
                 renderer,
-                subpass,
+                subpass.clone(),
             ).unwrap())
             .end_subpass()
             .begin_subpass()

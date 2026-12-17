@@ -1449,9 +1449,9 @@ dependencies = [
 
 [[package]]
 name = "gtether"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a886da3256ff309c027c169885a10fdbcb340f270da8489274adb865721e23d5"
+checksum = "cc58584db7d7cb1db703e4e391584869e134c069aef1b3838bfe40d43dff3d9d"
 dependencies = [
  "ab_glyph",
  "ahash",
@@ -1504,9 +1504,9 @@ dependencies = [
 
 [[package]]
 name = "gtether_derive"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18cc1ac9f7c6e0208c0c2aa6c5083a36f7a8dca1770e2740a7211e40296c7c32"
+checksum = "fb62e43c1a4ec842f77aa5a2238a4d3d09106a9365472faae30eb2a79983916a"
 dependencies = [
  "proc-macro-crate 3.4.0",
  "proc-macro2",

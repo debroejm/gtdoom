@@ -17,7 +17,7 @@ chrono = "0.4"
 cordic = "0.1.5"
 educe = "0.6"
 fixed = { version = "1.30", features = ["num-traits"] }
-gtether = { version = "0.3.0", features = ["gui"] }
+gtether = { version = "0.3.1", features = ["gui"] }
 image = "0.25"
 i_triangle = "0.36"
 nalgebra-glm = { version = "0.19", features = ["convert-bytemuck"] }
