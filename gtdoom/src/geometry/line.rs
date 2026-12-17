@@ -1,5 +1,5 @@
 use glm::Scalar;
-use num_traits::{Num, Signed};
+use num_traits::{CheckedAdd, CheckedDiv, CheckedMul, CheckedSub, Num, Signed};
 
 use crate::geometry::Axis2D;
 
@@ -53,18 +53,19 @@ impl<N: Num + Scalar + Copy> Line<N> {
             LinearFunction::Horizontal(HorizontalFunction { y: self.a.y })
         } else {
             let slope = (self.b.y - self.a.y) / (self.b.x - self.a.x);
-            let intercept = self.a.y - (slope * self.a.x);
             LinearFunction::Sloped(SlopeInterceptFunction {
                 slope,
-                intercept,
+                anchor: self.a,
             })
         }
     }
+}
 
-    pub fn contains_eps(&self, other: &Self, eps: N) -> bool
-    where
-        N: PartialOrd + Signed,
-    {
+impl<N> Line<N>
+where
+    N: Num + CheckedAdd + CheckedSub + CheckedMul + CheckedDiv + Signed + Scalar + PartialOrd + Copy,
+{
+    pub fn contains_eps(&self, other: &Self, eps: N) -> bool {
         let l1 = self.to_function();
         let l2 = other.to_function();
 
@@ -88,10 +89,7 @@ impl<N: Num + Scalar + Copy> Line<N> {
     }
 
     #[inline]
-    pub fn contains(&self, other: &Self) -> bool
-    where
-        N: PartialOrd + Signed,
-    {
+    pub fn contains(&self, other: &Self) -> bool {
         self.contains_eps(other, N::zero())
     }
 }
@@ -138,28 +136,57 @@ impl<N: Num + Signed + PartialOrd + Copy> HorizontalFunction<N> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlopeInterceptFunction<N> {
     pub slope: N,
-    pub intercept: N,
+    pub anchor: glm::TVec2<N>,
 }
 
-impl<N: Num + Copy> SlopeInterceptFunction<N> {
+impl<N: Num + Scalar + Copy> SlopeInterceptFunction<N> {
     #[inline]
     pub fn x(&self, y: N) -> N {
-        (y - self.intercept) / self.slope
+        self.anchor.x + (y - self.anchor.y) / self.slope
     }
 
     #[inline]
     pub fn y(&self, x: N) -> N {
-        (self.slope * x) + self.intercept
+        self.anchor.y + (x - self.anchor.x) * self.slope
     }
 }
 
-impl<N: Num + Signed + PartialOrd + Copy> SlopeInterceptFunction<N> {
+impl<N> SlopeInterceptFunction<N>
+where
+    N: Num + CheckedAdd + CheckedSub + CheckedMul + CheckedDiv + Scalar + Copy,
+{
     #[inline]
-    pub fn eq_eps(&self, other: &Self, eps: N) -> bool {
-        (self.slope - other.slope).abs() < eps
-            && (self.intercept - other.intercept).abs() < eps
+    pub fn checked_x(&self, y: N) -> Option<N> {
+        self.anchor.x.checked_add(&y.checked_sub(&self.anchor.y)?.checked_div(&self.slope)?)
     }
 
+    #[inline]
+    pub fn checked_y(&self, x: N) -> Option<N> {
+        self.anchor.y.checked_add(&x.checked_sub(&self.anchor.x)?.checked_mul(&self.slope)?)
+    }
+}
+
+impl<N> SlopeInterceptFunction<N>
+where
+    N: Num + CheckedAdd + CheckedSub + CheckedMul + CheckedDiv + Signed + Scalar + PartialOrd + Copy,
+{
+    #[inline]
+    pub fn eq_eps(&self, other: &Self, eps: N) -> bool {
+        if let Some(slope_diff) = self.slope.checked_sub(&other.slope) && slope_diff.abs() < eps {
+            if let Some(other_y_norm) = other.checked_y(self.anchor.x) {
+                if let Some(y_diff) = self.anchor.y.checked_sub(&other_y_norm) && y_diff.abs() < eps {
+                    return true
+                }
+            }
+        }
+        false
+    }
+}
+
+impl<N> SlopeInterceptFunction<N>
+where
+    N: Num + Signed + PartialOrd + Copy,
+{
     #[inline]
     pub fn primary_axis(&self) -> Axis2D {
         if self.slope.abs() < N::one() {
@@ -177,7 +204,10 @@ pub enum LinearFunction<N> {
     Sloped(SlopeInterceptFunction<N>),
 }
 
-impl<N: Num + Signed + PartialOrd + Copy> LinearFunction<N> {
+impl<N> LinearFunction<N>
+where
+    N: Num + CheckedAdd + CheckedSub + CheckedMul + CheckedDiv + Signed + Scalar + PartialOrd + Copy,
+{
     #[inline]
     pub fn eq_eps(&self, other: &Self, eps: N) -> bool {
         match (self, other) {
