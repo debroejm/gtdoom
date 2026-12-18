@@ -6,7 +6,7 @@ use gtether::render::{Renderer, RendererId};
 use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
 use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType};
-use image::{DynamicImage, GenericImage, GenericImageView};
+use image::{DynamicImage, GenericImageView, Pixel};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -254,43 +254,40 @@ impl ResourceLoader for TextureLoader {
                             format!("No patch found for idx: {}", patch_info.idx)
                         ))?;
                     // Try the patches namespace first
-                    let result = ctx.get::<Patch>(
-                        PathBuf::from("Patches").join(patch_name),
-                    ).await;
-                    let patch_res = match result {
-                        Ok(patch) => patch,
-                        Err(ResourceLoadError::NotFound(_)) => {
-                            // If not found, try the global namespace
-                            ctx.get::<Patch>(patch_name).await?
-                        },
-                        Err(e) => return Err(e),
-                    };
+                    let patch_res = ctx
+                        .get::<Patch>(PathBuf::from("Patches").join(patch_name))
+                        // If not found, try the global namespace
+                        .or_get(patch_name)
+                        .await?;
                     let patch = patch_res.read();
 
                     let (sub_x, sub_width, copy_x) = if patch_info.offset.x < 0 {
                         let sub_x = ((patch_info.offset.x * -1) as u32).min(patch.image.width() - 1);
-                        let sub_width = (patch.image.width() - 1 - sub_x).min(rgba_image.width());
+                        let sub_width = (patch.image.width() - sub_x).min(rgba_image.width());
                         (sub_x, sub_width, 0)
                     } else {
                         let copy_x = (patch_info.offset.x as u32).min(rgba_image.width() - 1);
-                        let sub_width = patch.image.width().min(rgba_image.width() - 1 - copy_x);
+                        let sub_width = patch.image.width().min(rgba_image.width() - copy_x);
                         (0, sub_width, copy_x)
                     };
 
                     let (sub_y, sub_height, copy_y) = if patch_info.offset.y < 0 {
                         let sub_y = ((patch_info.offset.y * -1) as u32).min(patch.image.height() - 1);
-                        let sub_height = (patch.image.height() - 1 - sub_y).min(rgba_image.height());
+                        let sub_height = (patch.image.height() - sub_y).min(rgba_image.height());
                         (sub_y, sub_height, 0)
                     } else {
                         let copy_y = (patch_info.offset.y as u32).min(rgba_image.height() - 1);
-                        let sub_height = patch.image.height().min(rgba_image.height() - 1 - copy_y);
+                        let sub_height = patch.image.height().min(rgba_image.height() - copy_y);
                         (0, sub_height, copy_y)
                     };
 
-                    rgba_image.copy_from(
-                        &*patch.image.view(sub_x, sub_y, sub_width, sub_height),
-                        copy_x, copy_y,
-                    ).map_err(ResourceLoadError::from_error)?;
+                    let patch_view = patch.image.view(sub_x, sub_y, sub_width, sub_height);
+                    for k in 0..patch_view.height() {
+                        for i in 0..patch_view.width() {
+                            let p = patch_view.get_pixel(i, k);
+                            rgba_image.get_pixel_mut(i + copy_x, k + copy_y).blend(&p);
+                        }
+                    }
                 }
 
                 let image_view = upload_rgba_image(
