@@ -459,6 +459,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
         &mut self,
         a: glm::TVec3<f32>,
         b: glm::TVec3<f32>,
+        anchor: glm::TVec2<f32>,
         linedef: &Linedef,
         sidedef: &Sidedef,
         location: SidedefLocation,
@@ -468,7 +469,9 @@ impl<'ctx> ChunkBuilder<'ctx> {
             let light = sidedef.light() as f32 / 255.0;
             let tag = sidedef.sector.tag;
 
-            let uv_offset = sidedef.offset(location);
+            let mut uv_offset = sidedef.offset(location);
+            // adjust the uv_offset by the segment's offset
+            uv_offset.x += glm::distance(&a.xy(), &anchor);
             let uv_scale = sidedef.scale(location);
 
             let (tex_id, tex_size) = {
@@ -498,14 +501,14 @@ impl<'ctx> ChunkBuilder<'ctx> {
             let (uv_a, uv_b) = if pin_top {
                 // Pinned to top of quad
                 (
-                    glm::vec2(0.0 - uv_offset.x, uv_size.y + uv_offset.y),
-                    glm::vec2(uv_size.x - uv_offset.x, 0.0 + uv_offset.y),
+                    glm::vec2(uv_offset.x, uv_size.y + uv_offset.y),
+                    glm::vec2(uv_size.x + uv_offset.x, 0.0 + uv_offset.y),
                 )
             } else {
                 // Pinned to bottom of quad
                 (
-                    glm::vec2(0.0 - uv_offset.x, 1.0 + uv_offset.y),
-                    glm::vec2(uv_size.x - uv_offset.x, (1.0 - uv_size.y) + uv_offset.y),
+                    glm::vec2(uv_offset.x, 1.0 + uv_offset.y),
+                    glm::vec2(uv_size.x + uv_offset.x, (1.0 - uv_size.y) + uv_offset.y),
                 )
             };
 
@@ -562,6 +565,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                     self.add_vertical_quad(
                         start_vertex.to_3d(front.sector.floor_height as f32),
                         end_vertex.to_3d(back.sector.floor_height as f32),
+                        *linedef.start_vertex.to_float(),
                         linedef,
                         front,
                         SidedefLocation::Lower,
@@ -570,6 +574,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                     self.add_vertical_quad(
                         end_vertex.to_3d(back.sector.floor_height as f32),
                         start_vertex.to_3d(front.sector.floor_height as f32),
+                        *linedef.end_vertex.to_float(),
                         linedef,
                         back,
                         SidedefLocation::Lower,
@@ -581,6 +586,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                     self.add_vertical_quad(
                         start_vertex.to_3d(back.sector.ceil_height as f32),
                         end_vertex.to_3d(front.sector.ceil_height as f32),
+                        *linedef.start_vertex.to_float(),
                         linedef,
                         front,
                         SidedefLocation::Upper,
@@ -589,6 +595,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                     self.add_vertical_quad(
                         end_vertex.to_3d(front.sector.ceil_height as f32),
                         start_vertex.to_3d(back.sector.ceil_height as f32),
+                        *linedef.end_vertex.to_float(),
                         linedef,
                         back,
                         SidedefLocation::Upper,
@@ -602,6 +609,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                 self.add_vertical_quad(
                     start_vertex.to_3d(front.sector.floor_height as f32),
                     end_vertex.to_3d(front.sector.ceil_height as f32),
+                    *linedef.start_vertex.to_float(),
                     linedef,
                     front,
                     SidedefLocation::Middle,
@@ -612,6 +620,7 @@ impl<'ctx> ChunkBuilder<'ctx> {
                 self.add_vertical_quad(
                     end_vertex.to_3d(back.sector.floor_height as f32),
                     start_vertex.to_3d(back.sector.ceil_height as f32),
+                    *linedef.end_vertex.to_float(),
                     linedef,
                     back,
                     SidedefLocation::Middle,
