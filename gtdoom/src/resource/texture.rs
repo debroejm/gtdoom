@@ -5,14 +5,15 @@ use gtether::render::image::VKImageViewSource;
 use gtether::render::{Renderer, RendererId};
 use gtether::resource::id::ResourceId;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType};
-use image::{DynamicImage, GenericImageView, Pixel};
+use gtether::resource::manager::dependency::DependencyType;
+use gtether::resource::{ResourceLoadDataSet, ResourceLoadError, ResourceLoader, ResourceLoaderSourceType, res_key};
+use image::{DynamicImage, GenericImageView, Pixel, RgbaImage};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use vulkano::image::view::ImageView;
 
-use crate::resource::flat::Flat;
+use crate::resource::flat::FlatLoader;
 use crate::resource::patch::{PNames, Patch};
 use crate::resource::upload_rgba_image;
 
@@ -65,7 +66,7 @@ impl From<TextureId> for ResourceId {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TextureMetadata {
     pub flags: TextureFlags,
     pub scale: glm::TVec2<u8>,
@@ -91,99 +92,41 @@ impl TextureMetadata {
             size,
         })
     }
+}
 
-    #[inline(always)]
-    pub fn loader() -> TextureMetadataLoader {
-        TextureMetadataLoader
-    }
-
-    #[inline(always)]
-    pub fn flat_loader() -> FlatTextureMetadataLoader {
-        FlatTextureMetadataLoader
+impl From<glm::TVec2<u16>> for TextureMetadata {
+    #[inline]
+    fn from(size: glm::TVec2<u16>) -> Self {
+        Self {
+            flags: TextureFlags::empty(),
+            scale: glm::vec2(8, 8),
+            size,
+        }
     }
 }
 
-impl ResourceDefaultLoader for TextureMetadata {
-    type Loader = TextureMetadataLoader;
+#[derive(Debug, Clone)]
+pub struct Texture {
+    pub metadata: TextureMetadata,
+    pub image: Arc<RgbaImage>,
+}
 
-    #[inline(always)]
-    fn default_loader() -> Self::Loader {
-        TextureMetadataLoader
+impl Texture {
+    #[inline]
+    pub fn loader(load_order: TextureLoadOrder) -> TextureLoader {
+        TextureLoader {
+            load_order,
+        }
     }
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-pub struct TextureMetadataLoader;
+pub struct WallTextureLoader;
 
 #[async_trait]
-impl ResourceLoader for TextureMetadataLoader {
-    type Output = TextureMetadata;
-    type Key = ();
-
-    async fn load(
-        &self,
-        mut data: ResourceLoadDataSet,
-        _ctx: &ResourceLoadContext,
-    ) -> Result<Box<Self::Output>, ResourceLoadError> {
-        let mut header = [0; 1];
-        data.read_exact(&mut header).await?;
-        let format = TextureFormat::from_byte(header[0])
-            .ok_or(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Unknown format type: {}", header[0]),
-            ))?;
-        match format {
-            TextureFormat::Doom => {
-                let metadata = TextureMetadata::read(&mut data).await?;
-                Ok(Box::new(metadata))
-            },
-            TextureFormat::ZDoom => {
-                unimplemented!("ZDoom texture format not yet supported")
-            },
-        }
-    }
-
-    #[inline(always)]
-    fn key(&self) -> Self::Key {
-        ()
-    }
-}
-
-#[derive(Debug)]
-pub struct Texture {
-    pub metadata: TextureMetadata,
-    pub image_view: Arc<ImageView>,
-}
-
-impl VKImageViewSource for Texture {
-    #[inline]
-    fn image_view(&self) -> &Arc<ImageView> {
-        &self.image_view
-    }
-}
-
-impl Texture {
-    pub fn loader(renderer: Arc<Renderer>) -> TextureLoader {
-        TextureLoader {
-            renderer,
-        }
-    }
-
-    pub fn flat_loader(renderer: Arc<Renderer>) -> FlatTextureLoader {
-        FlatTextureLoader {
-            renderer,
-        }
-    }
-}
-
-pub struct TextureLoader {
-    renderer: Arc<Renderer>,
-}
-
-#[async_trait]
-impl ResourceLoader for TextureLoader {
+impl ResourceLoader for WallTextureLoader {
     type Output = Texture;
-    type Key = RendererId;
+    type Key = ();
 
     async fn load(
         &self,
@@ -290,14 +233,9 @@ impl ResourceLoader for TextureLoader {
                     }
                 }
 
-                let image_view = upload_rgba_image(
-                    &self.renderer,
-                    rgba_image,
-                ).await?;
-
                 Ok(Box::new(Texture {
                     metadata,
-                    image_view,
+                    image: Arc::new(rgba_image),
                 }))
             },
             TextureFormat::ZDoom => {
@@ -308,82 +246,143 @@ impl ResourceLoader for TextureLoader {
 
     #[inline(always)]
     fn key(&self) -> Self::Key {
-        self.renderer.id()
+        ()
     }
 }
 
-pub struct FlatTextureLoader {
-    renderer: Arc<Renderer>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextureLoadOrder {
+    PreferWall,
+    PreferFlat,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextureLoader {
+    load_order: TextureLoadOrder,
 }
 
 #[async_trait]
-impl ResourceLoader for FlatTextureLoader {
+impl ResourceLoader for TextureLoader {
     type Output = Texture;
-    type Key = RendererId;
-
-    async fn load(
-        &self,
-        data: ResourceLoadDataSet,
-        ctx: &ResourceLoadContext
-    ) -> Result<Box<Texture>, ResourceLoadError> {
-        let flat = Flat::default_loader().load(
-            data,
-            ctx,
-        ).await?;
-
-        let size = glm::vec2(flat.image.width() as u16, flat.image.height() as u16);
-
-        let image_view = upload_rgba_image(
-            &self.renderer,
-            flat.image,
-        ).await?;
-
-        Ok(Box::new(Texture {
-            metadata: TextureMetadata {
-                flags: TextureFlags::empty(),
-                scale: glm::vec2(8, 8),
-                size,
-            },
-            image_view,
-        }))
-    }
-
-    #[inline(always)]
-    fn key(&self) -> Self::Key {
-        self.renderer.id()
-    }
-}
-
-#[derive(Default, Debug, Clone, Copy)]
-pub struct FlatTextureMetadataLoader;
-
-#[async_trait]
-impl ResourceLoader for FlatTextureMetadataLoader {
-    type Output = TextureMetadata;
-    type Key = ();
+    type Key = TextureLoadOrder;
 
     async fn load(
         &self,
         _data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Self::Output>, ResourceLoadError> {
-        let flat = ctx.get::<Flat>(ctx.key().id()).await?;
+        let id = ctx.key().id();
+        let wall_id = ResourceId::from(PathBuf::from("Textures").join(id.as_str()));
+        let flat_id = ResourceId::from(PathBuf::from("Flats").join(id.as_str()));
 
-        let size = {
-            let flat = flat.read();
-            glm::vec2(flat.image.width() as u16, flat.image.height() as u16)
-        };
+        let tex_res = match self.load_order {
+            TextureLoadOrder::PreferWall => {
+                ctx
+                    .get_with_loader(wall_id, WallTextureLoader)
+                    .or_get_with_loader(flat_id, FlatLoader)
+                    .await
+            },
+            TextureLoadOrder::PreferFlat => {
+                ctx
+                    .get_with_loader(flat_id, FlatLoader)
+                    .or_get_with_loader(wall_id, WallTextureLoader)
+                    .await
+            },
+        }?;
 
-        Ok(Box::new(TextureMetadata {
-            flags: TextureFlags::empty(),
-            scale: glm::vec2(8, 8),
-            size,
-        }))
+        // Ensure both types get added as dependencies, regardless of which is found
+        ctx.add_dependency(res_key(wall_id, &WallTextureLoader), DependencyType::Strict);
+        ctx.add_dependency(res_key(flat_id, &FlatLoader), DependencyType::Strict);
+
+        let texture = tex_res.read().clone();
+        Ok(Box::new(texture))
     }
 
     #[inline(always)]
     fn key(&self) -> Self::Key {
-        ()
+        self.load_order
+    }
+
+    #[inline(always)]
+    fn source_type(&self) -> ResourceLoaderSourceType {
+        ResourceLoaderSourceType::Virtual
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GpuTexture {
+    pub metadata: TextureMetadata,
+    pub image_view: Arc<ImageView>,
+}
+
+impl VKImageViewSource for GpuTexture {
+    #[inline(always)]
+    fn image_view(&self) -> &Arc<ImageView> {
+        &self.image_view
+    }
+}
+
+pub struct GpuTextureLoader<L = TextureLoader> {
+    loader: L,
+    renderer: Arc<Renderer>,
+}
+
+pub trait GpuTextureLoaderExt {
+    type Loader: ResourceLoader<Output=Texture> + Clone;
+
+    fn gpu(self, renderer: Arc<Renderer>) -> GpuTextureLoader<Self::Loader>
+    where
+        Self: Sized;
+}
+
+impl<L> GpuTextureLoaderExt for L
+where
+    L: ResourceLoader<Output=Texture> + Clone,
+{
+    type Loader = L;
+
+    #[inline]
+    fn gpu(self, renderer: Arc<Renderer>) -> GpuTextureLoader<Self::Loader>
+    where
+        Self: Sized,
+    {
+        GpuTextureLoader {
+            loader: self,
+            renderer,
+        }
+    }
+}
+
+#[async_trait]
+impl<L> ResourceLoader for GpuTextureLoader<L>
+where
+    L: ResourceLoader<Output=Texture> + Clone,
+{
+    type Output = GpuTexture;
+    type Key = (L::Key, RendererId);
+
+    async fn load(
+        &self,
+        _data: ResourceLoadDataSet,
+        ctx: &ResourceLoadContext,
+    ) -> Result<Box<Self::Output>, ResourceLoadError> {
+        let texture = ctx.get_with_loader(ctx.key().id(), self.loader.clone()).await?;
+        let (metadata, image) = {
+            let texture = texture.read();
+            (texture.metadata.clone(), texture.image.clone())
+        };
+
+        let image_view = upload_rgba_image(&self.renderer, &image).await?;
+
+        Ok(Box::new(GpuTexture {
+            metadata,
+            image_view,
+        }))
+    }
+
+    #[inline]
+    fn key(&self) -> Self::Key {
+        (self.loader.key(), self.renderer.id())
     }
 
     #[inline(always)]

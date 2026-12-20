@@ -7,19 +7,16 @@ use gtether::render::pipeline::{EngineGraphicsPipeline, VKGraphicsPipelineSource
 use gtether::render::render_pass::EngineRenderHandler;
 use gtether::render::uniform::Uniform;
 use gtether::render::{EngineDevice, Renderer, RendererId, VulkanoError};
-use gtether::resource::id::ResourceId;
 use gtether::resource::manager::dependency::DependencyType;
-use gtether::resource::manager::{LoadConfigOptions, LoadPriority, ResourceLoadContext};
+use gtether::resource::manager::future::GetOrLoad;
+use gtether::resource::manager::{LoadConfigOptions, LoadPriority, ResourceFuture, ResourceLoadContext};
 use gtether::resource::{Resource, ResourceLoadDataSet, ResourceLoadError, ResourceLoadResult, ResourceLoader, ResourceLoaderSourceType, ResourceUpdateCallback};
 use i_triangle::float::triangulation::Triangulation;
 use i_triangle::float::triangulator::Triangulator;
 use i_triangle::i_overlay::core::solver::Solver;
 use i_triangle::int::validation::Validation;
 use parking_lot::{Mutex, RwLock};
-use smol::future::FutureExt;
 use std::fmt::{Debug, Formatter};
-use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use tracing::{trace, warn};
 use vulkano::Validated;
@@ -47,7 +44,7 @@ use crate::resource::map::linedef::{Linedef, LinedefFlags};
 use crate::resource::map::sector::Sector;
 use crate::resource::map::sidedef::{Sidedef, SidedefLocation};
 use crate::resource::map::vertex::{FixedFloat, FixedVertex};
-use crate::resource::texture::{Texture, TextureId, TextureMetadata};
+use crate::resource::texture::{GpuTexture, GpuTextureLoader, GpuTextureLoaderExt, Texture, TextureId, TextureLoadOrder, TextureLoader};
 
 const MAP_VERTEX_EPSILON: f32 = 0.1;
 pub const RENDER_CHUNK_SIZE: u32 = 1024;
@@ -228,13 +225,13 @@ impl IntoIterator for MapVertexIndices {
     }
 }
 
-enum TextureLoadMapStatus<'ctx, T: Send + Sync + ?Sized + 'static> {
-    Loading(Pin<Box<dyn Future<Output=ResourceLoadResult<T>> + Send + 'ctx>>),
-    Loaded(ResourceLoadResult<T>),
+enum TextureLoadMapStatus<'ctx, L: ResourceLoader> {
+    Loading(ResourceFuture<'ctx, GetOrLoad<L>>),
+    Loaded(ResourceLoadResult<L::Output>),
 }
 
-impl<'ctx, T: Send + Sync + ?Sized + 'static> TextureLoadMapStatus<'ctx, T> {
-    async fn resolve(&mut self) -> ResourceLoadResult<T> {
+impl<'ctx, L: ResourceLoader> TextureLoadMapStatus<'ctx, L> {
+    async fn resolve(&mut self) -> ResourceLoadResult<L::Output> {
         match self {
             Self::Loading(fut) => {
                 let result = fut.await;
@@ -248,8 +245,8 @@ impl<'ctx, T: Send + Sync + ?Sized + 'static> TextureLoadMapStatus<'ctx, T> {
 
 struct TextureLoadMapEntry<'ctx> {
     id: TextureId,
-    texture: TextureLoadMapStatus<'ctx, Texture>,
-    metadata: TextureLoadMapStatus<'ctx, TextureMetadata>,
+    texture: TextureLoadMapStatus<'ctx, TextureLoader>,
+    gpu_texture: TextureLoadMapStatus<'ctx, GpuTextureLoader>,
 }
 
 struct TextureLoadMap<'ctx> {
@@ -274,68 +271,30 @@ impl<'ctx> TextureLoadMap<'ctx> {
 
     fn register(&mut self, texture_id: TextureId) {
         if !self.index_map.contains_key(&texture_id) {
-            let tex_priority = match self.ctx.config().priority {
-                LoadPriority::Immediate(p) => LoadPriority::Immediate(p - 1),
-                LoadPriority::Delayed(p) => LoadPriority::Delayed(p - 1),
+            let gpu_tex_priority = match self.ctx.config().priority {
+                LoadPriority::Immediate(p) |
+                LoadPriority::Delayed(p) => LoadPriority::Delayed(p),
             };
-            let (metadata, texture) = match texture_id {
-                TextureId::Texture(id) => {
-                    let tex_id = ResourceId::from(PathBuf::from("Textures").join(id.as_str()));
-                    let flat_id = ResourceId::from(PathBuf::from("Flats").join(id.as_str()));
-                    // Prefer wall textures first
-                    let metadata = self.ctx
-                        .get::<TextureMetadata>(tex_id)
-                        .or_get_with_loader(flat_id, TextureMetadata::flat_loader())
-                        .boxed();
-                    let texture = self.ctx
-                        .get_with_loader_config(
-                            tex_id,
-                            Texture::loader(self.renderer.clone()),
-                            LoadConfigOptions {
-                                priority: Some(tex_priority),
-                                dependency_type: Some(DependencyType::Relaxed),
-                                ..Default::default()
-                            }
-                        )
-                        .or_get_with_loader(
-                            flat_id,
-                            Texture::flat_loader(self.renderer.clone()),
-                        )
-                        .boxed();
-                    (metadata, texture)
-                },
-                TextureId::Flat(id) => {
-                    let tex_id = ResourceId::from(PathBuf::from("Textures").join(id.as_str()));
-                    let flat_id = ResourceId::from(PathBuf::from("Flats").join(id.as_str()));
-                    // Prefer flats first
-                    let metadata = self.ctx
-                        .get_with_loader(flat_id, TextureMetadata::flat_loader())
-                        .or_get(tex_id)
-                        .boxed();
-                    let texture = self.ctx
-                        .get_with_loader_config(
-                            flat_id,
-                            Texture::flat_loader(self.renderer.clone()),
-                            LoadConfigOptions {
-                                priority: Some(tex_priority),
-                                dependency_type: Some(DependencyType::Relaxed),
-                                ..Default::default()
-                            }
-                        )
-                        .or_get_with_loader(
-                            tex_id,
-                            Texture::loader(self.renderer.clone()),
-                        )
-                        .boxed();
-                    (metadata, texture)
-                },
+            let (id, load_order) = match texture_id {
+                TextureId::Texture(id) => (id, TextureLoadOrder::PreferWall),
+                TextureId::Flat(id) => (id, TextureLoadOrder::PreferFlat),
             };
+            let loader = Texture::loader(load_order);
+            let texture = self.ctx.get_with_loader(id, loader.clone());
+            let gpu_texture = self.ctx.get_with_loader_config(
+                id, loader.gpu(self.renderer.clone()),
+                LoadConfigOptions {
+                    priority: Some(gpu_tex_priority),
+                    dependency_type: Some(DependencyType::Relaxed),
+                    ..Default::default()
+                }
+            );
 
             let idx = self.entries.len() as MapTextureIndex;
             self.entries.push(TextureLoadMapEntry {
                 id: texture_id,
                 texture: TextureLoadMapStatus::Loading(texture),
-                metadata: TextureLoadMapStatus::Loading(metadata),
+                gpu_texture: TextureLoadMapStatus::Loading(gpu_texture),
             });
             self.index_map.insert(texture_id, idx);
         }
@@ -349,20 +308,20 @@ impl<'ctx> TextureLoadMap<'ctx> {
         self.index_map[&texture_id]
     }
 
-    async fn get_metadata(
+    async fn get_texture(
         &mut self,
         texture_id: TextureId,
-    ) -> Result<(MapTextureIndex, Arc<Resource<TextureMetadata>>), ResourceLoadError> {
+    ) -> Result<(MapTextureIndex, Arc<Resource<Texture>>), ResourceLoadError> {
         let idx = self.get_index(texture_id);
         let entry = &mut self.entries[idx as usize];
-        entry.metadata.resolve().await
+        entry.texture.resolve().await
             .map(|tex| (idx, tex))
     }
 }
 
 #[derive(Default, Clone)]
 pub struct MapTextures {
-    textures: Vec<Arc<Resource<Texture>>>,
+    textures: Vec<Arc<Resource<GpuTexture>>>,
     index_map: HashMap<TextureId, MapTextureIndex>,
 }
 
@@ -397,7 +356,7 @@ impl MapTextures {
                 remap.push(*idx);
             } else {
                 let idx = self.textures.len() as MapTextureIndex;
-                let texture = entry.texture.resolve().await?;
+                let texture = entry.gpu_texture.resolve().await?;
                 self.textures.push(texture);
                 self.index_map.insert(entry.id, idx);
                 remap.push(idx);
@@ -407,7 +366,7 @@ impl MapTextures {
     }
 
     #[inline]
-    pub fn into_descriptor_images(self) -> Arc<EngineResourceImages<Texture>> {
+    pub fn into_descriptor_images(self) -> Arc<EngineResourceImages<GpuTexture>> {
         EngineResourceImages::new(self.textures)
     }
 }
@@ -475,9 +434,9 @@ impl<'ctx> ChunkBuilder<'ctx> {
             let uv_scale = sidedef.scale(location);
 
             let (tex_id, tex_size) = {
-                let (tex_id, texture) = self.textures.get_metadata(texture_id).await?;
+                let (tex_id, texture) = self.textures.get_texture(texture_id).await?;
                 let tex_lock = texture.read();
-                (tex_id, glm::vec2(tex_lock.size.x as f32, tex_lock.size.y as f32))
+                (tex_id, glm::vec2(tex_lock.metadata.size.x as f32, tex_lock.metadata.size.y as f32))
             };
 
             // Normalize the offset
@@ -731,7 +690,7 @@ pub struct MapModel {
     pub chunks: Arc<Blockmap<RENDER_CHUNK_SIZE, Chunk>>,
     vertex_buffer: Subbuffer<[MapVertex]>,
     index_buffer: IndexBuffer,
-    textures: Arc<EngineResourceImages<Texture>>,
+    textures: Arc<EngineResourceImages<GpuTexture>>,
     textures_count: u32,
 }
 
@@ -881,7 +840,7 @@ impl MapRendererGraphicsPipeline {
     fn new(
         wireframe: bool,
         camera: Arc<Uniform<VP, Camera>>,
-        textures: Arc<EngineResourceImages<Texture>>,
+        textures: Arc<EngineResourceImages<GpuTexture>>,
         textures_count: u32,
         renderer: &Arc<Renderer>,
         subpass: &Subpass,

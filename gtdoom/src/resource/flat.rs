@@ -1,11 +1,13 @@
 use async_trait::async_trait;
 use gtether::resource::manager::ResourceLoadContext;
-use gtether::resource::{ResourceDefaultLoader, ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
-use image::{ImageBuffer, ImageReader, Rgba, RgbaImage};
+use gtether::resource::{ResourceLoadDataSet, ResourceLoadError, ResourceLoader};
+use image::{ImageBuffer, ImageReader, Rgba};
 use smol::io::AsyncReadExt;
 use std::io::Cursor;
+use std::sync::Arc;
 
 use crate::resource::palette::{Palette, Palettes};
+use crate::resource::texture::{Texture, TextureFlags, TextureMetadata};
 
 #[derive(Clone)]
 pub struct PalettedFlat([u8; PalettedFlat::BYTE_COUNT]);
@@ -22,9 +24,14 @@ impl PalettedFlat {
         ))
     }
 
-    pub fn to_flat(&self, palette: &Palette) -> Flat {
+    pub fn to_texture(&self, palette: &Palette) -> Texture {
+        let metadata = TextureMetadata {
+            flags: TextureFlags::empty(),
+            scale: glm::vec2(8, 8),
+            size: glm::vec2(64, 64),
+        };
         let image = ImageBuffer::from_fn(
-            64, 64,
+            metadata.size.x as u32, metadata.size.y as u32,
             |x, y| {
                 let idx = self.0[x as usize + (64 * y as usize)];
                 let px = palette[idx as usize];
@@ -32,22 +39,10 @@ impl PalettedFlat {
             }
         );
 
-        Flat {
-            image,
+        Texture {
+            metadata,
+            image: Arc::new(image),
         }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Flat {
-    pub image: RgbaImage,
-}
-
-impl ResourceDefaultLoader for Flat {
-    type Loader = FlatLoader;
-
-    fn default_loader() -> Self::Loader {
-        FlatLoader
     }
 }
 
@@ -56,14 +51,14 @@ pub struct FlatLoader;
 
 #[async_trait]
 impl ResourceLoader for FlatLoader {
-    type Output = Flat;
+    type Output = Texture;
     type Key = ();
 
     async fn load(
         &self,
         mut data: ResourceLoadDataSet,
         ctx: &ResourceLoadContext,
-    ) -> Result<Box<Flat>, ResourceLoadError> {
+    ) -> Result<Box<Self::Output>, ResourceLoadError> {
         let mut raw = Vec::new();
         data.read_to_end(&mut raw).await?;
 
@@ -73,8 +68,13 @@ impl ResourceLoader for FlatLoader {
             let image = reader.decode()
                 .map_err(ResourceLoadError::from_error)?
                 .into_rgba8();
-            Ok(Box::new(Flat {
-                image,
+            let metadata = TextureMetadata::from(glm::vec2(
+                image.width() as u16,
+                image.height() as u16,
+            ));
+            Ok(Box::new(Texture {
+                metadata,
+                image: Arc::new(image),
             }))
         } else {
             let palettes_fut = ctx.get::<Palettes>("PLAYPAL");
@@ -84,7 +84,7 @@ impl ResourceLoader for FlatLoader {
             let palettes_read = palettes.read();
             let palette = &palettes_read[0];
 
-            Ok(Box::new(flat.to_flat(palette)))
+            Ok(Box::new(flat.to_texture(palette)))
         }
     }
 

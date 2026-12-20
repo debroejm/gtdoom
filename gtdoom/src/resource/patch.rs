@@ -229,7 +229,7 @@ impl ResourceLoader for PatchViewLoader {
 
         let image_view = upload_rgba_image(
             &self.renderer,
-            patch.image,
+            &patch.image,
         ).await?;
 
         Ok(Box::new(PatchView(image_view)))

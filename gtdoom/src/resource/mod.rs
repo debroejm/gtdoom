@@ -53,7 +53,7 @@ fn build_image_upload_buffer(
 
 async fn upload_rgba_image(
     renderer: &Arc<Renderer>,
-    rgba_image: RgbaImage,
+    rgba_image: &RgbaImage,
 ) -> Result<Arc<ImageView>, ResourceLoadError> {
     let img_size = glm::vec2(rgba_image.width(), rgba_image.height());
 
@@ -85,7 +85,7 @@ async fn upload_rgba_image(
 
     upload_buffer.write()
         .map_err(ResourceLoadError::from_error)?
-        [..].copy_from_slice(&rgba_image.into_raw());
+        [..].copy_from_slice(rgba_image.as_raw());
 
     let cmd_buffer = build_image_upload_buffer(
         renderer.device(),
