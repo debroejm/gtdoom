@@ -91,6 +91,7 @@ pub struct GlVerticesReadLock<'a> {
 }
 
 impl<'a> GlVerticesReadLock<'a> {
+    #[expect(unused, reason = "may be used in the future")]
     pub fn contains_idx(&self, idx: u32) -> bool {
         if idx < self.gl_vertices.original_vertex_count {
             (idx as usize) < self.original_vertices.len()
@@ -99,6 +100,7 @@ impl<'a> GlVerticesReadLock<'a> {
         }
     }
 
+    #[expect(unused, reason = "may be used in the future")]
     pub fn get(&self, idx: u32) -> Option<GlIndexedVertex> {
         if idx < self.gl_vertices.original_vertex_count {
             let v = *self.original_vertices.get(idx as usize)?;

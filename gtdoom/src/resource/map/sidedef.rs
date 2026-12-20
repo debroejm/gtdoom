@@ -38,12 +38,17 @@ pub enum SidedefLocation {
 
 #[derive(Debug, Clone)]
 pub struct SidedefProperties {
+    #[expect(unused, reason = "will be used in the future")]
     pub alpha: f32,
+    #[expect(unused, reason = "will be used in the future")]
     pub clip_mid_tex: bool,
     pub light: u8,
     pub light_absolute: bool,
+    #[expect(unused, reason = "will be used in the future")]
     pub light_fog: bool,
+    #[expect(unused, reason = "will be used in the future")]
     pub no_decals: bool,
+    #[expect(unused, reason = "will be used in the future")]
     pub no_fake_contrast: bool,
     pub offset_bottom: glm::TVec2<f32>,
     pub offset_middle: glm::TVec2<f32>,
@@ -51,7 +56,9 @@ pub struct SidedefProperties {
     pub scale_bottom: glm::TVec2<f32>,
     pub scale_middle: glm::TVec2<f32>,
     pub scale_top: glm::TVec2<f32>,
+    #[expect(unused, reason = "will be used in the future")]
     pub smooth_lighting: bool,
+    #[expect(unused, reason = "will be used in the future")]
     pub wrap_mid_tex: bool,
 }
 
@@ -174,6 +181,7 @@ impl Sidedef {
 pub struct Sidedefs {
     #[educe(Deref)]
     inner: IndexedVec<Sidedef>,
+    #[expect(unused, reason = "holds a resource reference to prevent dropping")]
     sectors: Arc<Resource<Sectors>>,
 }
 

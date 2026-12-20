@@ -27,8 +27,10 @@ use crate::resource::map::vertex::Vertices;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapType {
     Doom,
+    #[expect(unused, reason = "will be used in the future")]
     Heretic,
     Hexen,
+    #[expect(unused, reason = "will be used in the future")]
     Strife,
     ZDoom,
 }
@@ -80,6 +82,7 @@ pub struct Map {
 
 impl Map {
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn vertices(&self) -> &Arc<Resource<Vertices>> {
         &self.vertices
     }

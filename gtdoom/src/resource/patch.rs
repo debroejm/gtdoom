@@ -135,6 +135,7 @@ impl PalettedPatch {
 #[derive(Debug, Clone)]
 pub struct Patch {
     pub image: RgbaImage,
+    #[expect(unused, reason = "will be used in the future")]
     pub offset: glm::TVec2<i16>,
 }
 

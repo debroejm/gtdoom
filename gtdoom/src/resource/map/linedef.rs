@@ -132,13 +132,15 @@ impl From<LinedefStrifeFlags> for LinedefFlags {
 
 #[derive(Debug, Clone)]
 pub enum Arg0 {
+    #[expect(unused, reason = "will be used in the future")]
     String(String),
-    Int(u8),
+    Int(#[expect(unused, reason = "will be used in the future")] u8),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RenderStyle {
     Translucent,
+    #[expect(unused, reason = "will be used in the future")]
     Additive,
 }
 
@@ -151,8 +153,11 @@ pub struct LinedefProperties {
     pub arg2: u8,
     pub arg3: u8,
     pub arg4: u8,
+    #[expect(unused, reason = "will be used in the future")]
     pub lock_number: u8,
+    #[expect(unused, reason = "will be used in the future")]
     pub render_style: RenderStyle,
+    #[expect(unused, reason = "will be used in the future")]
     pub tags: Vec<u16>,
 }
 
@@ -181,6 +186,7 @@ pub struct Linedef {
     pub front_sidedef: Option<IndexedArc<Sidedef>>,
     pub back_sidedef: Option<IndexedArc<Sidedef>>,
     pub flags: LinedefFlags,
+    #[expect(unused, reason = "will be used in the future")]
     pub props: LinedefProperties,
 }
 
@@ -347,7 +353,9 @@ impl Linedef {
 pub struct Linedefs {
     #[educe(Deref)]
     linedefs: IndexedVec<Linedef>,
+    #[expect(unused, reason = "holds a resource reference to prevent dropping")]
     vertices: Arc<Resource<Vertices>>,
+    #[expect(unused, reason = "holds a resource reference to prevent dropping")]
     sidedefs: Arc<Resource<Sidedefs>>,
 }
 

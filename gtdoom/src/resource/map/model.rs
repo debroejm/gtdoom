@@ -337,11 +337,6 @@ impl Debug for MapTextures {
 
 impl MapTextures {
     #[inline]
-    pub fn get_index(&self, texture_id: TextureId) -> Option<MapTextureIndex> {
-        self.index_map.get(&texture_id).cloned()
-    }
-
-    #[inline]
     pub fn len(&self) -> usize {
         self.textures.len()
     }
@@ -1048,6 +1043,7 @@ impl ResourceUpdateCallback<MapModel> for MapRendererShared {
 
 pub struct MapRenderer {
     debug_config: Arc<RwLock<DebugConfig>>,
+    #[expect(unused, reason = "holds a resource reference to prevent dropping")]
     model: Arc<Resource<MapModel>>,
     shared: Arc<MapRendererShared>,
 }

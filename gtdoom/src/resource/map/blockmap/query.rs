@@ -618,96 +618,96 @@ mod tests {
     }
 
     #[rstest]
-    #[case::horiz_below_1(Line::from_raw(-40.0, -40.0, 40.0, -40.0), [])]
-    #[case::horiz_below_2(Line::from_raw(12.0, -40.0, 20.0, -40.0), [])]
-    #[case::horiz_below_3(Line::from_raw(-40.0, -40.0, 20.0, -40.0), [])]
-    #[case::horiz_above_1(Line::from_raw(-40.0, 40.0, 40.0, 40.0), [])]
-    #[case::horiz_above_2(Line::from_raw(12.0, 40.0, 40.0, 40.0), [])]
-    #[case::horiz_above_3(Line::from_raw(-40.0, 40.0, 20.0, 40.0), [])]
-    #[case::horiz_inside_1(Line::from_raw(-30.0, 24.0, -18.0, 24.0), [
-        (BlockIndex::new(0, 3), Line::from_raw(-30.0, 24.0, -18.0, 24.0), None, None),
+    #[case::horiz_below_1(Line::from((-40.0, -40.0, 40.0, -40.0)), [])]
+    #[case::horiz_below_2(Line::from((12.0, -40.0, 20.0, -40.0)), [])]
+    #[case::horiz_below_3(Line::from((-40.0, -40.0, 20.0, -40.0)), [])]
+    #[case::horiz_above_1(Line::from((-40.0, 40.0, 40.0, 40.0)), [])]
+    #[case::horiz_above_2(Line::from((12.0, 40.0, 40.0, 40.0)), [])]
+    #[case::horiz_above_3(Line::from((-40.0, 40.0, 20.0, 40.0)), [])]
+    #[case::horiz_inside_1(Line::from((-30.0, 24.0, -18.0, 24.0)), [
+        (BlockIndex::new(0, 3), Line::from((-30.0, 24.0, -18.0, 24.0)), None, None),
     ])]
-    #[case::horiz_inside_2(Line::from_raw(12.0, 24.0, -8.0, 24.0), [
-        (BlockIndex::new(2, 3), Line::from_raw(12.0, 24.0, 0.0, 24.0), None, Some(CompassDirection::X_NEGATIVE)),
-        (BlockIndex::new(1, 3), Line::from_raw(0.0, 24.0, -8.0, 24.0), Some(CompassDirection::X_POSITIVE), None),
+    #[case::horiz_inside_2(Line::from((12.0, 24.0, -8.0, 24.0)), [
+        (BlockIndex::new(2, 3), Line::from((12.0, 24.0, 0.0, 24.0)), None, Some(CompassDirection::X_NEGATIVE)),
+        (BlockIndex::new(1, 3), Line::from((0.0, 24.0, -8.0, 24.0)), Some(CompassDirection::X_POSITIVE), None),
     ])]
-    #[case::horiz_inside_3(Line::from_raw(-10.0, -24.0, 30.0, -24.0), [
-        (BlockIndex::new(1, 0), Line::from_raw(-10.0, -24.0, 0.0, -24.0), None, Some(CompassDirection::X_POSITIVE)),
-        (BlockIndex::new(2, 0), Line::from_raw(0.0, -24.0, 16.0, -24.0), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::X_POSITIVE)),
-        (BlockIndex::new(3, 0), Line::from_raw(16.0, -24.0, 30.0, -24.0), Some(CompassDirection::X_NEGATIVE), None),
+    #[case::horiz_inside_3(Line::from((-10.0, -24.0, 30.0, -24.0)), [
+        (BlockIndex::new(1, 0), Line::from((-10.0, -24.0, 0.0, -24.0)), None, Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(2, 0), Line::from((0.0, -24.0, 16.0, -24.0)), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 0), Line::from((16.0, -24.0, 30.0, -24.0)), Some(CompassDirection::X_NEGATIVE), None),
     ])]
-    #[case::horiz_inside_aligned(Line::from_raw(-10.0, 16.0, 16.0, 16.0), [
-        (BlockIndex::new(1, 3), Line::from_raw(-10.0, 16.0, 0.0, 16.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::X_POS_Y_NEG)),
-        (BlockIndex::new(2, 3), Line::from_raw(0.0, 16.0, 16.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
+    #[case::horiz_inside_aligned(Line::from((-10.0, 16.0, 16.0, 16.0)), [
+        (BlockIndex::new(1, 3), Line::from((-10.0, 16.0, 0.0, 16.0)), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(2, 3), Line::from((0.0, 16.0, 16.0, 16.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
     ])]
-    #[case::horiz_partial_before_1(Line::from_raw(-25.0, -24.0, -35.0, -24.0), [
-        (BlockIndex::new(0, 0), Line::from_raw(-25.0, -24.0, -32.0, -24.0), None, Some(CompassDirection::X_NEGATIVE)),
+    #[case::horiz_partial_before_1(Line::from((-25.0, -24.0, -35.0, -24.0)), [
+        (BlockIndex::new(0, 0), Line::from((-25.0, -24.0, -32.0, -24.0)), None, Some(CompassDirection::X_NEGATIVE)),
     ])]
-    #[case::horiz_partial_before_2(Line::from_raw(-40.0, 0.0, 0.0, 0.0), [
-        (BlockIndex::new(0, 2), Line::from_raw(-32.0, 0.0, -16.0, 0.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
-        (BlockIndex::new(1, 2), Line::from_raw(-16.0, 0.0, 0.0, 0.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
+    #[case::horiz_partial_before_2(Line::from((-40.0, 0.0, 0.0, 0.0)), [
+        (BlockIndex::new(0, 2), Line::from((-32.0, 0.0, -16.0, 0.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(1, 2), Line::from((-16.0, 0.0, 0.0, 0.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_NEG)),
     ])]
-    #[case::horiz_partial_after(Line::from_raw(20.0, 12.0, 40.0, 12.0), [
-        (BlockIndex::new(3, 2), Line::from_raw(20.0, 12.0, 32.0, 12.0), None, Some(CompassDirection::X_POSITIVE)),
-    ])]
-
-    #[case::vert_left_1(Line::from_raw(-40.0, -40.0, -40.0, 40.0), [])]
-    #[case::vert_left_2(Line::from_raw(-40.0, -24.0, -40.0, 40.0), [])]
-    #[case::vert_left_3(Line::from_raw(-40.0, -40.0, -40.0, 24.0), [])]
-    #[case::vert_right_1(Line::from_raw(40.0, -40.0, 40.0, 40.0), [])]
-    #[case::vert_right_2(Line::from_raw(40.0, -24.0, 40.0, 40.0), [])]
-    #[case::vert_right_3(Line::from_raw(40.0, -40.0, 40.0, 24.0), [])]
-    #[case::vert_inside_1(Line::from_raw(2.0, 30.0, 2.0, 18.0), [
-        (BlockIndex::new(2, 3), Line::from_raw(2.0, 30.0, 2.0, 18.0), None, None),
-    ])]
-    #[case::vert_inside_2(Line::from_raw(2.0, -14.0, 2.0, 3.0), [
-        (BlockIndex::new(2, 1), Line::from_raw(2.0, -14.0, 2.0, 0.0), None, Some(CompassDirection::Y_POSITIVE)),
-        (BlockIndex::new(2, 2), Line::from_raw(2.0, 0.0, 2.0, 3.0), Some(CompassDirection::Y_NEGATIVE), None),
-    ])]
-    #[case::vert_inside_3(Line::from_raw(-2.0, 20.0, -2.0, -10.0), [
-        (BlockIndex::new(1, 3), Line::from_raw(-2.0, 20.0, -2.0, 16.0), None, Some(CompassDirection::Y_NEGATIVE)),
-        (BlockIndex::new(1, 2), Line::from_raw(-2.0, 16.0, -2.0, 0.0), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::Y_NEGATIVE)),
-        (BlockIndex::new(1, 1), Line::from_raw(-2.0, 0.0, -2.0, -10.0), Some(CompassDirection::Y_POSITIVE), None),
-    ])]
-    #[case::vert_inside_aligned(Line::from_raw(0.0, 0.0, 0.0, 20.0), [
-        (BlockIndex::new(2, 2), Line::from_raw(0.0, 0.0, 0.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEG_Y_POS)),
-        (BlockIndex::new(2, 3), Line::from_raw(0.0, 16.0, 0.0, 20.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEGATIVE)),
-    ])]
-    #[case::vert_partial_before_1(Line::from_raw(-2.0, -40.0, -2.0, -24.0), [
-        (BlockIndex::new(1, 0), Line::from_raw(-2.0, -32.0, -2.0, -24.0), Some(CompassDirection::Y_NEGATIVE), None),
-    ])]
-    #[case::vert_partial_before_2(Line::from_raw(24.0, -40.0, 24.0, 0.0), [
-        (BlockIndex::new(3, 0), Line::from_raw(24.0, -32.0, 24.0, -16.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
-        (BlockIndex::new(3, 1), Line::from_raw(24.0, -16.0, 24.0, 0.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
-    ])]
-    #[case::vert_partial_after(Line::from_raw(24.0, 40.0, 24.0, 24.0), [
-        (BlockIndex::new(3, 3), Line::from_raw(24.0, 32.0, 24.0, 24.0), Some(CompassDirection::Y_POSITIVE), None),
+    #[case::horiz_partial_after(Line::from((20.0, 12.0, 40.0, 12.0)), [
+        (BlockIndex::new(3, 2), Line::from((20.0, 12.0, 32.0, 12.0)), None, Some(CompassDirection::X_POSITIVE)),
     ])]
 
-    #[case::slope_inside_1(Line::from_raw(20.0, 30.0, 25.0, 18.0), [
-        (BlockIndex::new(3, 3), Line::from_raw(20.0, 30.0, 25.0, 18.0), None, None),
+    #[case::vert_left_1(Line::from((-40.0, -40.0, -40.0, 40.0)), [])]
+    #[case::vert_left_2(Line::from((-40.0, -24.0, -40.0, 40.0)), [])]
+    #[case::vert_left_3(Line::from((-40.0, -40.0, -40.0, 24.0)), [])]
+    #[case::vert_right_1(Line::from((40.0, -40.0, 40.0, 40.0)), [])]
+    #[case::vert_right_2(Line::from((40.0, -24.0, 40.0, 40.0)), [])]
+    #[case::vert_right_3(Line::from((40.0, -40.0, 40.0, 24.0)), [])]
+    #[case::vert_inside_1(Line::from((2.0, 30.0, 2.0, 18.0)), [
+        (BlockIndex::new(2, 3), Line::from((2.0, 30.0, 2.0, 18.0)), None, None),
     ])]
-    #[case::slope_inside_2(Line::from_raw(-4.0, 17.0, 24.0, 10.0), [
-        (BlockIndex::new(1, 3), Line::from_raw(-4.0, 17.0, 0.0, 16.0), None, Some(CompassDirection::X_POS_Y_NEG)),
-        (BlockIndex::new(2, 2), Line::from_raw(0.0, 16.0, 16.0, 12.0), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::X_POSITIVE)),
-        (BlockIndex::new(3, 2), Line::from_raw(16.0, 12.0, 24.0, 10.0), Some(CompassDirection::X_NEGATIVE), None),
+    #[case::vert_inside_2(Line::from((2.0, -14.0, 2.0, 3.0)), [
+        (BlockIndex::new(2, 1), Line::from((2.0, -14.0, 2.0, 0.0)), None, Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(2, 2), Line::from((2.0, 0.0, 2.0, 3.0)), Some(CompassDirection::Y_NEGATIVE), None),
     ])]
-    #[case::slope_outward_nw(Line::from_raw(0.0, 0.0, -2.0, 64.0), [
-        (BlockIndex::new(1, 2), Line::from_raw(0.0, 0.0, -0.5, 16.0), Some(CompassDirection::X_POS_Y_NEG), Some(CompassDirection::Y_POSITIVE)),
-        (BlockIndex::new(1, 3), Line::from_raw(-0.5, 16.0, -1.0, 32.0), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
+    #[case::vert_inside_3(Line::from((-2.0, 20.0, -2.0, -10.0)), [
+        (BlockIndex::new(1, 3), Line::from((-2.0, 20.0, -2.0, 16.0)), None, Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(1, 2), Line::from((-2.0, 16.0, -2.0, 0.0)), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(1, 1), Line::from((-2.0, 0.0, -2.0, -10.0)), Some(CompassDirection::Y_POSITIVE), None),
     ])]
-    #[case::slope_outward_ne(Line::from_raw(0.0, 0.0, 50.0, 50.0), [
-        (BlockIndex::new(2, 2), Line::from_raw(0.0, 0.0, 16.0, 16.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
-        (BlockIndex::new(3, 3), Line::from_raw(16.0, 16.0, 32.0, 32.0), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
+    #[case::vert_inside_aligned(Line::from((0.0, 0.0, 0.0, 20.0)), [
+        (BlockIndex::new(2, 2), Line::from((0.0, 0.0, 0.0, 16.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEG_Y_POS)),
+        (BlockIndex::new(2, 3), Line::from((0.0, 16.0, 0.0, 20.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_NEGATIVE)),
     ])]
-    #[case::slope_outward_se(Line::from_raw(0.0, 0.0, 40.0, -50.0), [
-        (BlockIndex::new(2, 1), Line::from_raw(0.0, 0.0, 12.8, -16.0), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::Y_NEGATIVE)),
-        (BlockIndex::new(2, 0), Line::from_raw(12.8, -16.0, 16.0, -20.0), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::X_POSITIVE)),
-        (BlockIndex::new(3, 0), Line::from_raw(16.0, -20.0, 25.6, -32.0), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::Y_NEGATIVE)),
+    #[case::vert_partial_before_1(Line::from((-2.0, -40.0, -2.0, -24.0)), [
+        (BlockIndex::new(1, 0), Line::from((-2.0, -32.0, -2.0, -24.0)), Some(CompassDirection::Y_NEGATIVE), None),
     ])]
-    #[case::slope_outward_sw(Line::from_raw(0.0, 0.0, -40.0, -20.0), [
-        (BlockIndex::new(1, 1), Line::from_raw(0.0, 0.0, -16.0, -8.0), Some(CompassDirection::X_POS_Y_POS), Some(CompassDirection::X_NEGATIVE)),
-        (BlockIndex::new(0, 1), Line::from_raw(-16.0, -8.0, -32.0, -16.0), Some(CompassDirection::X_POSITIVE), Some(CompassDirection::X_NEG_Y_NEG)),
+    #[case::vert_partial_before_2(Line::from((24.0, -40.0, 24.0, 0.0)), [
+        (BlockIndex::new(3, 0), Line::from((24.0, -32.0, 24.0, -16.0)), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(3, 1), Line::from((24.0, -16.0, 24.0, 0.0)), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
+    ])]
+    #[case::vert_partial_after(Line::from((24.0, 40.0, 24.0, 24.0)), [
+        (BlockIndex::new(3, 3), Line::from((24.0, 32.0, 24.0, 24.0)), Some(CompassDirection::Y_POSITIVE), None),
+    ])]
+
+    #[case::slope_inside_1(Line::from((20.0, 30.0, 25.0, 18.0)), [
+        (BlockIndex::new(3, 3), Line::from((20.0, 30.0, 25.0, 18.0)), None, None),
+    ])]
+    #[case::slope_inside_2(Line::from((-4.0, 17.0, 24.0, 10.0)), [
+        (BlockIndex::new(1, 3), Line::from((-4.0, 17.0, 0.0, 16.0)), None, Some(CompassDirection::X_POS_Y_NEG)),
+        (BlockIndex::new(2, 2), Line::from((0.0, 16.0, 16.0, 12.0)), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 2), Line::from((16.0, 12.0, 24.0, 10.0)), Some(CompassDirection::X_NEGATIVE), None),
+    ])]
+    #[case::slope_outward_nw(Line::from((0.0, 0.0, -2.0, 64.0)), [
+        (BlockIndex::new(1, 2), Line::from((0.0, 0.0, -0.5, 16.0)), Some(CompassDirection::X_POS_Y_NEG), Some(CompassDirection::Y_POSITIVE)),
+        (BlockIndex::new(1, 3), Line::from((-0.5, 16.0, -1.0, 32.0)), Some(CompassDirection::Y_NEGATIVE), Some(CompassDirection::Y_POSITIVE)),
+    ])]
+    #[case::slope_outward_ne(Line::from((0.0, 0.0, 50.0, 50.0)), [
+        (BlockIndex::new(2, 2), Line::from((0.0, 0.0, 16.0, 16.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
+        (BlockIndex::new(3, 3), Line::from((16.0, 16.0, 32.0, 32.0)), Some(CompassDirection::X_NEG_Y_NEG), Some(CompassDirection::X_POS_Y_POS)),
+    ])]
+    #[case::slope_outward_se(Line::from((0.0, 0.0, 40.0, -50.0)), [
+        (BlockIndex::new(2, 1), Line::from((0.0, 0.0, 12.8, -16.0)), Some(CompassDirection::X_NEG_Y_POS), Some(CompassDirection::Y_NEGATIVE)),
+        (BlockIndex::new(2, 0), Line::from((12.8, -16.0, 16.0, -20.0)), Some(CompassDirection::Y_POSITIVE), Some(CompassDirection::X_POSITIVE)),
+        (BlockIndex::new(3, 0), Line::from((16.0, -20.0, 25.6, -32.0)), Some(CompassDirection::X_NEGATIVE), Some(CompassDirection::Y_NEGATIVE)),
+    ])]
+    #[case::slope_outward_sw(Line::from((0.0, 0.0, -40.0, -20.0)), [
+        (BlockIndex::new(1, 1), Line::from((0.0, 0.0, -16.0, -8.0)), Some(CompassDirection::X_POS_Y_POS), Some(CompassDirection::X_NEGATIVE)),
+        (BlockIndex::new(0, 1), Line::from((-16.0, -8.0, -32.0, -16.0)), Some(CompassDirection::X_POSITIVE), Some(CompassDirection::X_NEG_Y_NEG)),
     ])]
     // TODO: more tests
     #[test_attr(test_log)]

@@ -164,6 +164,7 @@ where
     usize: AsPrimitive<I>,
 {
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn index(this: &Self) -> I {
         this.idx
     }
@@ -232,11 +233,13 @@ where
     usize: AsPrimitive<I>,
 {
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn index(this: &Self) -> I {
         this.idx
     }
 
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn as_ref(&self) -> IndexedRef<'_, T, I> {
         IndexedRef {
             inner: &self.inner,

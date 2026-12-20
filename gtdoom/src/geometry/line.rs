@@ -17,12 +17,13 @@ impl<N> Line<N> {
             b: b.into(),
         }
     }
+}
 
-    #[inline]
-    pub fn from_raw(a_x: N, a_y: N, b_x: N, b_y: N) -> Self {
+impl<N: Scalar> From<(N, N, N, N)> for Line<N> {
+    fn from(values: (N, N, N, N)) -> Self {
         Self {
-            a: glm::TVec2::<N>::new(a_x, a_y),
-            b: glm::TVec2::<N>::new(b_x, b_y),
+            a: glm::vec2(values.0, values.1),
+            b: glm::vec2(values.2, values.3),
         }
     }
 }
@@ -89,6 +90,7 @@ where
     }
 
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn contains(&self, other: &Self) -> bool {
         self.contains_eps(other, N::zero())
     }
@@ -156,6 +158,7 @@ where
     N: Num + CheckedAdd + CheckedSub + CheckedMul + CheckedDiv + Scalar + Copy,
 {
     #[inline]
+    #[expect(unused, reason = "may be used in the future")]
     pub fn checked_x(&self, y: N) -> Option<N> {
         self.anchor.x.checked_add(&y.checked_sub(&self.anchor.y)?.checked_div(&self.slope)?)
     }

@@ -83,7 +83,9 @@ impl From<TextureId> for ResourceId {
 
 #[derive(Debug, Clone)]
 pub struct TextureMetadata {
+    #[expect(unused, reason = "will be used in the future")]
     pub flags: TextureFlags,
+    #[expect(unused, reason = "will be used in the future")]
     pub scale: glm::TVec2<u8>,
     pub size: glm::TVec2<u16>,
 }
@@ -340,6 +342,7 @@ impl ResourceLoader for TextureLoader {
 
 #[derive(Debug, Clone)]
 pub struct GpuTexture {
+    #[expect(unused, reason = "may be used in the future")]
     pub metadata: TextureMetadata,
     pub image_view: Arc<ImageView>,
 }

@@ -105,18 +105,6 @@ impl FloatPointCompatible<f32> for FloatVertex {
     }
 }
 
-#[derive(Educe, Debug, Clone, Copy, PartialEq)]
-#[educe(Deref)]
-pub struct IndexedFloatVertex {
-    #[educe(Deref)]
-    inner: FloatVertex,
-    pub idx: u16,
-}
-
-impl IndexedFloatVertex {
-
-}
-
 #[derive(Educe)]
 #[educe(Deref)]
 pub struct Vertices(Vec<Vertex>);

@@ -442,8 +442,11 @@ pub struct Sector {
     pub floor_tex: TextureId,
     pub ceil_tex: TextureId,
     pub light_level: u8,
+    #[expect(unused, reason = "will be used in the future")]
     pub special: Option<SectorSpecial>,
+    #[expect(unused, reason = "will be used in the future")]
     pub special_flags: SectorSpecialFlags,
+    #[expect(unused, reason = "will be used in the future")]
     pub flags: SectorFlags,
     pub tag: u16,
 }

@@ -186,7 +186,7 @@ fn lump_data_fmt<T>(_: &T, f: &mut Formatter<'_>) -> std::fmt::Result {
 
 #[derive(Educe)]
 #[educe(Debug)]
-pub struct Lump {
+struct Lump {
     l_type: LumpType,
     #[educe(Debug(method(lump_data_fmt)))]
     data: Vec<u8>,
@@ -195,7 +195,7 @@ pub struct Lump {
 
 impl Lump {
     #[inline]
-    pub async fn read(
+    async fn read(
         l_type: LumpType,
         mut reader: impl AsyncRead + Send + Unpin,
     ) -> Result<Self, std::io::Error> {
@@ -211,7 +211,7 @@ impl Lump {
     }
 
     #[inline]
-    pub fn check_hash(self, expected_hash: impl AsRef<str>) -> Result<Self, LumpLoadError> {
+    fn check_hash(self, expected_hash: impl AsRef<str>) -> Result<Self, LumpLoadError> {
         let expected_hash = expected_hash.as_ref();
         if &self.hash != expected_hash {
             Err(LumpLoadError::MismatchedHash {
@@ -221,21 +221,6 @@ impl Lump {
         } else {
             Ok(self)
         }
-    }
-
-    #[inline]
-    pub fn l_type(&self) -> LumpType {
-        self.l_type
-    }
-
-    #[inline]
-    pub fn data(&self) -> &Vec<u8> {
-        &self.data
-    }
-
-    #[inline]
-    pub fn hash(&self) -> &str {
-        &self.hash
     }
 }
 
