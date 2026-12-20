@@ -11,6 +11,7 @@ use image::{DynamicImage, GenericImageView, Pixel, RgbaImage};
 use smol::io::{AsyncRead, AsyncReadExt};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tracing::warn;
 use vulkano::image::view::ImageView;
 
 use crate::resource::flat::FlatLoader;
@@ -54,6 +55,20 @@ impl TextureFormat {
 pub enum TextureId {
     Flat(ResourceId),
     Texture(ResourceId),
+}
+
+impl TextureId {
+    #[inline]
+    pub fn no_texture() -> Self {
+        Self::Flat(ResourceId::from("-"))
+    }
+}
+
+impl Default for TextureId {
+    #[inline]
+    fn default() -> Self {
+        Self::no_texture()
+    }
 }
 
 impl From<TextureId> for ResourceId {
@@ -272,27 +287,41 @@ impl ResourceLoader for TextureLoader {
         ctx: &ResourceLoadContext,
     ) -> Result<Box<Self::Output>, ResourceLoadError> {
         let id = ctx.key().id();
-        let wall_id = ResourceId::from(PathBuf::from("Textures").join(id.as_str()));
-        let flat_id = ResourceId::from(PathBuf::from("Flats").join(id.as_str()));
 
-        let tex_res = match self.load_order {
-            TextureLoadOrder::PreferWall => {
-                ctx
-                    .get_with_loader(wall_id, WallTextureLoader)
-                    .or_get_with_loader(flat_id, FlatLoader)
-                    .await
-            },
-            TextureLoadOrder::PreferFlat => {
-                ctx
-                    .get_with_loader(flat_id, FlatLoader)
-                    .or_get_with_loader(wall_id, WallTextureLoader)
-                    .await
-            },
-        }?;
+        let tex_res = if id.as_str() == "-" {
+            // special-case for "no" texture
+            ctx.get_with_loader("no_tex", FlatLoader).await?
+        } else {
+            let wall_id = ResourceId::from(PathBuf::from("Textures").join(id.as_str()));
+            let flat_id = ResourceId::from(PathBuf::from("Flats").join(id.as_str()));
 
-        // Ensure both types get added as dependencies, regardless of which is found
-        ctx.add_dependency(res_key(wall_id, &WallTextureLoader), DependencyType::Strict);
-        ctx.add_dependency(res_key(flat_id, &FlatLoader), DependencyType::Strict);
+            let result = match self.load_order {
+                TextureLoadOrder::PreferWall => {
+                    ctx
+                        .get_with_loader(wall_id, WallTextureLoader)
+                        .or_get_with_loader(flat_id, FlatLoader)
+                        .await
+                },
+                TextureLoadOrder::PreferFlat => {
+                    ctx
+                        .get_with_loader(flat_id, FlatLoader)
+                        .or_get_with_loader(wall_id, WallTextureLoader)
+                        .await
+                },
+            };
+
+            // Ensure both types get added as dependencies, regardless of which is found
+            ctx.add_dependency(res_key(wall_id, &WallTextureLoader), DependencyType::Strict);
+            ctx.add_dependency(res_key(flat_id, &FlatLoader), DependencyType::Strict);
+
+            match result {
+                Ok(res) => res,
+                Err(error) => {
+                    warn!(?error, "Failed to load texture");
+                    ctx.get_with_loader("missing_tex", FlatLoader).await?
+                },
+            }
+        };
 
         let texture = tex_res.read().clone();
         Ok(Box::new(texture))

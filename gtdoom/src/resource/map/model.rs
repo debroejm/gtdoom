@@ -423,91 +423,87 @@ impl<'ctx> ChunkBuilder<'ctx> {
         sidedef: &Sidedef,
         location: SidedefLocation,
     ) -> Result<(), ResourceLoadError> {
-        let texture_id = sidedef.texture_id(location);
-        if let Some(texture_id) = texture_id {
-            let light = sidedef.light() as f32 / 255.0;
-            let tag = sidedef.sector.tag;
+        let texture_id = sidedef.texture_id(location).unwrap_or_default();
+        let light = sidedef.light() as f32 / 255.0;
+        let tag = sidedef.sector.tag;
 
-            let mut uv_offset = sidedef.offset(location);
-            // adjust the uv_offset by the segment's offset
-            uv_offset.x += glm::distance(&a.xy(), &anchor);
-            let uv_scale = sidedef.scale(location);
+        let mut uv_offset = sidedef.offset(location);
+        // adjust the uv_offset by the segment's offset
+        uv_offset.x += glm::distance(&a.xy(), &anchor);
+        let uv_scale = sidedef.scale(location);
 
-            let (tex_id, tex_size) = {
-                let (tex_id, texture) = self.textures.get_texture(texture_id).await?;
-                let tex_lock = texture.read();
-                (tex_id, glm::vec2(tex_lock.metadata.size.x as f32, tex_lock.metadata.size.y as f32))
-            };
+        let (tex_id, tex_size) = {
+            let (tex_id, texture) = self.textures.get_texture(texture_id).await?;
+            let tex_lock = texture.read();
+            (tex_id, glm::vec2(tex_lock.metadata.size.x as f32, tex_lock.metadata.size.y as f32))
+        };
 
-            // Normalize the offset
-            let uv_offset = glm::vec2(
-                uv_offset.x / tex_size.x,
-                uv_offset.y / tex_size.y,
-            );
+        // Normalize the offset
+        let uv_offset = glm::vec2(
+            uv_offset.x / tex_size.x,
+            uv_offset.y / tex_size.y,
+        );
 
-            // Normalize the size
-            let uv_size = glm::vec2(
-                glm::distance(&a.xy(), &b.xy()) / (tex_size.x * uv_scale.x),
-                (b.z - a.z).abs() / (tex_size.y * uv_scale.y),
-            );
+        // Normalize the size
+        let uv_size = glm::vec2(
+            glm::distance(&a.xy(), &b.xy()) / (tex_size.x * uv_scale.x),
+            (b.z - a.z).abs() / (tex_size.y * uv_scale.y),
+        );
 
-            let pin_top = match location {
-                SidedefLocation::Upper => linedef.flags.contains(LinedefFlags::DontPegTop),
-                SidedefLocation::Middle | SidedefLocation::Lower =>
-                    !linedef.flags.contains(LinedefFlags::DontPegBottom),
-            };
+        let pin_top = match location {
+            SidedefLocation::Upper => linedef.flags.contains(LinedefFlags::DontPegTop),
+            SidedefLocation::Middle | SidedefLocation::Lower =>
+                !linedef.flags.contains(LinedefFlags::DontPegBottom),
+        };
 
-            let (uv_a, uv_b) = if pin_top {
-                // Pinned to top of quad
-                (
-                    glm::vec2(uv_offset.x, uv_size.y + uv_offset.y),
-                    glm::vec2(uv_size.x + uv_offset.x, 0.0 + uv_offset.y),
-                )
-            } else {
-                // Pinned to bottom of quad
-                (
-                    glm::vec2(uv_offset.x, 1.0 + uv_offset.y),
-                    glm::vec2(uv_size.x + uv_offset.x, (1.0 - uv_size.y) + uv_offset.y),
-                )
-            };
-
-            // c - b
-            // | / |
-            // a - d
-            let i_a = self.vertices.get_or_insert(MapVertex {
-                position: a,
-                uv: uv_a,
-                light,
-                tag,
-                tex_id,
-            });
-            let i_b = self.vertices.get_or_insert(MapVertex {
-                position: b,
-                uv: uv_b,
-                light,
-                tag,
-                tex_id,
-            });
-            let i_c = self.vertices.get_or_insert(MapVertex {
-                position: glm::vec3(a.x, a.y, b.z),
-                uv: glm::vec2(uv_a.x, uv_b.y),
-                light,
-                tag,
-                tex_id,
-            });
-            let i_d = self.vertices.get_or_insert(MapVertex {
-                position: glm::vec3(b.x, b.y, a.z),
-                uv: glm::vec2(uv_b.x, uv_a.y),
-                light,
-                tag,
-                tex_id,
-            });
-
-            self.indices.extend([i_a, i_b, i_c, i_a, i_d, i_b]);
-            Ok(())
+        let (uv_a, uv_b) = if pin_top {
+            // Pinned to top of quad
+            (
+                glm::vec2(uv_offset.x, uv_size.y + uv_offset.y),
+                glm::vec2(uv_size.x + uv_offset.x, 0.0 + uv_offset.y),
+            )
         } else {
-            Err(ResourceLoadError::from(format!("Missing texture for quad (a={a:?}, b={b:?})")))
-        }
+            // Pinned to bottom of quad
+            (
+                glm::vec2(uv_offset.x, 1.0 + uv_offset.y),
+                glm::vec2(uv_size.x + uv_offset.x, (1.0 - uv_size.y) + uv_offset.y),
+            )
+        };
+
+        // c - b
+        // | / |
+        // a - d
+        let i_a = self.vertices.get_or_insert(MapVertex {
+            position: a,
+            uv: uv_a,
+            light,
+            tag,
+            tex_id,
+        });
+        let i_b = self.vertices.get_or_insert(MapVertex {
+            position: b,
+            uv: uv_b,
+            light,
+            tag,
+            tex_id,
+        });
+        let i_c = self.vertices.get_or_insert(MapVertex {
+            position: glm::vec3(a.x, a.y, b.z),
+            uv: glm::vec2(uv_a.x, uv_b.y),
+            light,
+            tag,
+            tex_id,
+        });
+        let i_d = self.vertices.get_or_insert(MapVertex {
+            position: glm::vec3(b.x, b.y, a.z),
+            uv: glm::vec2(uv_b.x, uv_a.y),
+            light,
+            tag,
+            tex_id,
+        });
+
+        self.indices.extend([i_a, i_b, i_c, i_a, i_d, i_b]);
+        Ok(())
     }
 
     pub async fn add_linedef(

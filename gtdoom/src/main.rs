@@ -47,6 +47,8 @@ fn main() {
         let manager = ResourceManager::builder()
             .source("builtin", ConstantResourceSource::builder()
                 .resource("console_font", include_bytes!("../assets/RobotoMono/RobotoMono-VariableFont_wght.ttf"))
+                .resource("missing_tex", include_bytes!("../assets/missing_tex.png"))
+                .resource("no_tex", include_bytes!("../assets/no_tex.png"))
                 .build())
             .source("lump-sources", lump_files_source)
             .worker_config(ResourceManagerWorkerPriorityConfig {
